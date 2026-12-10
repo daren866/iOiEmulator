@@ -76,10 +76,20 @@ check_readiness() {
     blockers=$((blockers + 1))
   fi
 
-  if [ -f "$ROOT/engine/prebuilt/libqemu-arm.a" ]; then
-    echo "-- libqemu-arm.a：OK"
+  # QEMU1 核心的 aarch64 交叉编译产物（证明后端可完整编过并链接）。
+  # 注意：这是 Linux aarch64 库，不是 iOS arm64 库，不能据此声称 App 可链接。
+  local core_lib="$qemu_src/objs/libs/emulator-target-arm.a"
+  if [ -f "$core_lib" ]; then
+    echo "-- QEMU1 aarch64 核心库：OK ($core_lib, 交叉编译验证用)"
   else
-    echo "-- libqemu-arm.a：MISSING —— App 仍以 SHELL_ONLY 构建（如实标注）"
+    echo "-- QEMU1 aarch64 核心库：MISSING —— 跑 bash scripts/build-qemu-aarch64.sh"
+  fi
+
+  if [ -f "$ROOT/engine/prebuilt/libqemu-arm.a" ]; then
+    echo "-- libqemu-arm.a (iOS arm64)：OK"
+  else
+    echo "-- libqemu-arm.a (iOS arm64)：MISSING —— App 仍以 SHELL_ONLY 构建（如实标注）"
+    echo "   核心库已能交叉编过；但 iOS 链接还需 Xcode/iOS SDK + 主循环与 O_DIRECT 等改造。"
     blockers=$((blockers + 1))
   fi
 

@@ -546,7 +546,9 @@ void tcg_target_init(TCGContext *s)
     tcg_regset_set_reg(s->reserved_regs, TCG_REG_X16);
     tcg_regset_set_reg(s->reserved_regs, TCG_REG_X17);
     tcg_regset_set_reg(s->reserved_regs, TCG_REG_X18);
-    tcg_regset_set_reg(s->reserved_regs, TCG_REG_X19); /* env */
+    /* X19 holds env. It must NOT be in reserved_regs: tcg_global_reg_new_ptr()
+     * aborts if the env register is reserved. It is excluded from
+     * tcg_target_reg_alloc_order instead, which keeps it out of allocation. */
     tcg_regset_set_reg(s->reserved_regs, TCG_REG_X30);
 
     tcg_add_target_add_op_defs(aarch64_op_defs);

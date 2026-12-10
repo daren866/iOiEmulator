@@ -77,10 +77,21 @@ fetch-image-local dir:
 fetch-engine:
     bash scripts/fetch-engine.sh
 
+# QEMU1 完整 aarch64 交叉编译（需 gcc/g++-aarch64-linux-gnu + qemu-user-static）
+[group('engine')]
+build-qemu-aarch64:
+    bash scripts/build-qemu-aarch64.sh --verify
+
+# 引擎就绪检查（列出剩余 BLOCKERS）
+[group('engine')]
+engine-check:
+    bash scripts/build-engine.sh --check
+
 # 带镜像的完整本地打包
 [group('engine')]
 ipa-with-image: (fetch-image) (generate) (package)
 
-# 注意：引擎交叉编译（android-configure.sh → libqemu-arm.a）尚未重写，
+# 注意：build-qemu-aarch64 产出的是 Linux aarch64 核心库（验证后端可完整编过），
+# 不是 iOS arm64 的 libqemu-arm.a。后者还需 Xcode/iOS SDK + 主循环改造，
 # 见 docs/PORTING.md。没有 libqemu-arm.a 时 Project.swift 自动退化成
 # 「界面外壳 + 内嵌镜像」的构建，IPA 照常产出。

@@ -94,6 +94,13 @@ iOS 15 不允许 32 位 App。现已把 QEMU 2.x 的 aarch64 指令编码移植�
 - 0.13 的 `TCGv` 是整数索引，2.4 是指针，因此只复用编码定义，重写全部核心接口
 - 验证：`test-aarch64-tcg.sh` 用 aarch64 交叉工具链编译 TCG 核心，在
   `qemu-aarch64-static` 下实际生成并执行 6 组 TB（add/sub/and/setcond/shr/qemu_ld8u），全部通过
+- **完整 QEMU1 交叉编译已跑通**：`android-configure.sh` 增加 `--cross-aarch64` 模式
+  （探针交给 qemu-user、固定 64 位/HOST_AARCH64），`scripts/build-qemu-aarch64.sh`
+  一条命令产出 `emulator-target-arm.a`（8.7 MB / 64 个 aarch64 对象）与可运行的
+  `qemu-android-arm`。`aarch64_op_defs` / `tcg_target_reg_alloc_order` 等后端符号齐备。
+  过程中修了三个真实问题：env 寄存器 X19 误入 `reserved_regs` 导致 guest 翻译期
+  `tcg fatal error`；Ubuntu 交叉 GCC 默认 PIE + stack-protector 与 QEMU1 链接冲突；
+  configure 把 `LD` 设成裸 `ld` 导致探针链不到 libc。
 - 仍属**最小化可用后端**：softmmu 每次访存都调 helper，无 TLB 快路径；可选 opcode 全关；
   `goto_tb` 走间接表。这些是正确性问题之外的性能债，后续可逐项补回
 
@@ -113,7 +120,15 @@ JIT entitlement 的侧载（那就上不了 App Store）。
 
 AOSP QEMU 的构建入口是 `android-configure.sh`（不是上游 `configure`），产物用 `make`，不是 meson/ninja。原来那套 `configure-engine-ios.sh` / `build-engine-lib.sh` 全部作废。
 
-依赖仍然要先编成 iOS 静态库：glib、pixman（`scripts/build-ios-deps.sh` + `ios-deps.json` 是可用起点，未针对新 QEMU 验证）。
+**Linux aarch64 侧（已完成）**：`bash scripts/build-qemu-aarch64.sh --verify` 从干净状态
+应用补丁 → `--cross-aarch64` configure → make 核心库，一条命令可复现。前置只依赖
+`gcc-aarch64-linux-gnu` / `g++-aarch64-linux-gnu` / `qemu-user-static` / Python3。
+
+**iOS 侧（未完成）**：这套产物是 Linux aarch64 ELF，不能直接塞进 App。要得到
+`engine/prebuilt/libqemu-arm.a`（arm64-apple-ios），还需把 `CC/LD/AR` 换成 Xcode 的
+`arm64-apple-ios` 工具链并加 `-isysroot`，把 glib、pixman 先编成 iOS 静态库
+（`scripts/build-ios-deps.sh` + `ios-deps.json` 是可用起点，未针对新 QEMU 验证），
+并处理下面这些 POSIX/Linux 假设。这是当前 `BLOCKERS=1` 的唯一来源。
 
 ### 2.5 命令行参数已按实机源码校正（不是猜的）
 
@@ -146,8 +161,9 @@ QEMU 侧参数被正确接受（nand 映射、boot properties、kernel cmdline �
 | 引擎源码锁定 | **已验证** —— 浅克隆成功，commit 与 tag 一致，19 个 goldfish 文件齐备 |
 | 宿主 ABI 层 | **已验证** —— Linux 上 `-Wall -Wextra -Werror` 编译 + 自测通过 |
 | aarch64 TCG 后端 | **已验证** —— 交叉编译 TCG 核心并在 qemu-aarch64-static 下实际执行 6 组生成的 TB |
-| 引擎命令行参数 | **已按源码校正**，但真实引导只到「内核解压循环」，未进 Android init |
-| QEMU 完整交叉编译 | **未做** —— TCG 后端只是其中一块，`vl-android.c` 主循环/`O_DIRECT`/依赖库仍需改造；iOS JIT 策略见 2.3 |
+| QEMU 完整交叉编译（Linux aarch64） | **已验证** —— `build-qemu-aarch64.sh` 从干净状态产出 `emulator-target-arm.a` + 可运行 `qemu-android-arm`，aarch64 后端符号齐备 |
+| 引擎命令行参数 | **已按源码校正**；自建 aarch64 QEMU 能在 qemu-user 下跑到 Android launcher 的 AVD setup 才停（非 TCG 问题），未进 guest 执行 |
+| QEMU 链接为 iOS arm64 库 | **未做** —— 需 Xcode/iOS SDK + glib/pixman iOS 库 + `vl-android.c` 主循环/`O_DIRECT` 改造；iOS JIT 策略见 2.3 |
 | 真机启动 Android | **未做** |
 | 界面视觉 | **未在真机核对**，按设计稿的尺寸与色值实现 |
 
