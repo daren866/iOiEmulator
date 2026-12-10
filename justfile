@@ -82,6 +82,11 @@ fetch-engine:
 build-qemu-aarch64:
     bash scripts/build-qemu-aarch64.sh --verify
 
+# 连宿主 ABI 接线一起编译（取帧/输入/运行态挂到 QEMU）
+[group('engine')]
+build-qemu-bridge:
+    bash scripts/build-qemu-aarch64.sh --bridge
+
 # 引擎就绪检查（列出剩余 BLOCKERS）
 [group('engine')]
 engine-check:

@@ -139,8 +139,9 @@ just ipa                # Tuist 生成工程 → archive → IPA
 1. **已完成：宿主 ABI** —— `engine/host/` 提供了带锁的帧队列与事件队列，六键以 Linux evdev keycode 注入 goldfish_events，`QemuEngineBridge` 的命令行参数也已按 AOSP 源码校正（`-M android_arm`、`-nand` 分区）。`bash scripts/build-engine.sh --self-test` 通过
 2. **TCG 后端已实装（路线 A）** —— `engine/patches/tcg-aarch64/` 把 QEMU 2.x 的 AArch64 指令编码移植成 0.13 API 的后端；交叉编译 + 在 `qemu-aarch64-static` 下实际执行 6 组生成代码全部通过。它是最小化可用版本：softmmu 走 helper、可选 opcode 未启用
 3. **QEMU 核心 Linux aarch64 交叉编译已跑通** —— `bash scripts/build-qemu-aarch64.sh --verify` 从干净状态产出 `emulator-target-arm.a`（8.7 MB / 64 对象）与可运行 `qemu-android-arm`，aarch64 后端符号齐备。`scripts/build-engine.sh --check` 的 `BLOCKERS` 从 2 降到 1
-4. **硬阻塞：iOS arm64 链接 + JIT** —— 上面产出的是 Linux aarch64 ELF，进不了 App。要得到 `engine/prebuilt/libqemu-arm.a` 还需 Xcode 工具链 + iOS 静态库依赖 + `vl-android.c` 主循环/`O_DIRECT` 改造；且 TCG 需要 `PROT_EXEC`，普通侧载拿不到，只能走 TCG interpreter（慢到不可用）或带 JIT entitlement 的侧载
-5. **性能验证** —— 即使上面都解决，TCG 软件模拟 ICS 也只是个位数帧率
+4. **宿主 ABI 接线已实装** —— `engine/patches/ios-wiring/apply.sh` 把取帧/按键接到 goldfish 设备，`--bridge` 完整链接通过、符号齐备。审计确认原以为要重写的主循环其实不用动（signalfd 无调用者、pthread_kill 仅 KVM 用、主循环是 `select()`）
+5. **硬阻塞：iOS arm64 链接 + JIT** —— 上面产出的是 Linux aarch64 ELF，进不了 App。要得到 `engine/prebuilt/libqemu-arm.a` 还需 Xcode 工具链 + iOS 静态库依赖 + `O_DIRECT` 等 POSIX 适配；且 TCG 需要 `PROT_EXEC`，普通侧载拿不到，只能走 TCG interpreter（慢到不可用）或带 JIT entitlement 的侧载
+6. **性能验证** —— 即使上面都解决，TCG 软件模拟 ICS 也只是个位数帧率
 
 细节见 [docs/PORTING.md](docs/PORTING.md) 和 [engine/host/README.md](engine/host/README.md)。
 

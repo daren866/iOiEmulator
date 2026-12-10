@@ -23,10 +23,13 @@ bash scripts/build-engine.sh --self-test
 
 ---
 
-## QEMU 侧需要的 4 行接线
+## QEMU 侧的接线（已实装并编译验证）
 
 宿主 ABI 不认识 QEMU 的内部结构，所以要在 QEMU1 源码里挂两个点。
-下面按 AOSP `android-4.0.4_r2.1` 的实际符号写，可以直接照做。
+下面的接线已由 [`../patches/ios-wiring/apply.sh`](../patches/ios-wiring/apply.sh)
+幂等实现，全部用 `CONFIG_IOS_BRIDGE` 宏包住；`bash scripts/build-qemu-aarch64.sh --bridge`
+从干净源码一条命令完成接线 + 编译 + 链接，符号齐备且可运行。
+下面仍保留逐行写法，作为依据对照。
 
 ### 1. 显示：`vl-android.c` 里注册 `DisplayUpdateListener`
 
@@ -97,12 +100,14 @@ qemu_ios_glue_pump_events();
 
 ## 尚未完成（不要误读成已完成）
 
-`libqemu_ios_host.a` 只解决「画面怎么给 Swift、按键怎么进 guest」。
-**QEMU 核心本身还编不出 arm64 iOS 二进制**，原因见 `docs/PORTING.md`：
+`libqemu_ios_host.a` + QEMU 侧接线一起解决「画面怎么给 Swift、按键怎么进 guest」，
+且已在 Linux aarch64 上完整链接验证。**但这不是 iOS 运行验证**，剩余阻塞见
+`docs/PORTING.md`：
 
-1. AOSP 4.0.4 的 QEMU 是 0.13 时代，TCG 后端只有 32 位 ARM / i386 / x86_64 / PPC / SPARC，
-   **没有 `tcg/aarch64`**；iOS 15 不允许 32 位 App。
-2. iOS 未签名/普通侧载没有 JIT 权限，TCG 的代码生成需要 `PROT_EXEC`；
+1. ~~没有 `tcg/aarch64`~~ —— 已实装（`engine/patches/tcg-aarch64/`）并完整交叉编译通过。
+2. QEMU 核心仍是 Linux aarch64 ELF，不是 arm64-apple-ios 库；要进 App 还需 Xcode/iOS SDK、
+   iOS 静态库依赖与少量 POSIX 适配（主循环本身不需要重写）。
+3. iOS 未签名/普通侧载没有 JIT 权限，TCG 的代码生成需要 `PROT_EXEC`；
    要么走 TCG interpreter（慢到不可用），要么用带 JIT entitlement 的侧载。
 
 因此当前 IPA 仍是 `SHELL_ONLY`，启动页会如实显示「引擎未链接」。

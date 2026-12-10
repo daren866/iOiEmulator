@@ -74,8 +74,10 @@ Android SDK 的 4.0.4 镜像是给 **goldfish** 板子编译的，必须用带 g
 - `bash scripts/build-engine.sh --self-test` 已通过；`--ios` 可产出
   `libqemu_ios_host.a`（但它不是 QEMU 核心，不会被当成「引擎已链接」）
 
-QEMU 侧只差 4 行接线（DisplayUpdateListener + 主循环 pump），
-逐行写法见 [`engine/host/README.md`](../engine/host/README.md)。
+QEMU 侧的接线（DisplayUpdateListener + 主循环 pump）已由
+[`engine/patches/ios-wiring/apply.sh`](../engine/patches/ios-wiring/apply.sh) 实装，
+`build-qemu-aarch64.sh --bridge` 编译链接验证通过，见 2.5。
+逐行写法与依据见 [`engine/host/README.md`](../engine/host/README.md)。
 
 悬浮窗六键现在传的是 **Linux evdev keycode**（`KEY_BACK=158`、`KEY_HOME=102`、
 `KEY_APPSELECT=183`、`KEY_POWER=116`、`KEY_VOLUMEUP=115`、`KEY_VOLUMEDOWN=114`），
@@ -123,6 +125,7 @@ AOSP QEMU 的构建入口是 `android-configure.sh`（不是上游 `configure`�
 **Linux aarch64 侧（已完成）**：`bash scripts/build-qemu-aarch64.sh --verify` 从干净状态
 应用补丁 → `--cross-aarch64` configure → make 核心库，一条命令可复现。前置只依赖
 `gcc-aarch64-linux-gnu` / `g++-aarch64-linux-gnu` / `qemu-user-static` / Python3。
+加 `--bridge` 会把宿主 ABI 接线一起编进核心（见 2.6）。
 
 **iOS 侧（未完成）**：这套产物是 Linux aarch64 ELF，不能直接塞进 App。要得到
 `engine/prebuilt/libqemu-arm.a`（arm64-apple-ios），还需把 `CC/LD/AR` 换成 Xcode 的
@@ -130,7 +133,34 @@ AOSP QEMU 的构建入口是 `android-configure.sh`（不是上游 `configure`�
 （`scripts/build-ios-deps.sh` + `ios-deps.json` 是可用起点，未针对新 QEMU 验证），
 并处理下面这些 POSIX/Linux 假设。这是当前 `BLOCKERS=1` 的唯一来源。
 
-### 2.5 命令行参数已按实机源码校正（不是猜的）
+### 2.5 宿主 ABI 接线（已完成，可编译验证）
+
+早先判断「`vl-android.c` 主循环依赖 `signalfd` / `pthread_kill`，iOS 要重写主循环」
+是**不准确的**，审计源码后更正：
+
+- `qemu_signalfd()` 只在 `compatfd.c` 里定义，**全树无调用者**；
+- `pthread_kill()`（`qemu_thread_signal`）是 POSIX API，Darwin/iOS 同样提供，而且
+  唯一调用点在 `qemu_cpu_kick()` 的 `if (kvm_enabled())` 分支里 —— TCG-only 构建
+  不走这条路；
+- 主循环 `main_loop_wait()` 用的是 `select()`，跨平台没问题。
+
+真正缺的是**宿主 ABI 到 QEMU 的接线**（`engine/host/README.md` 里说的「4 行」）。
+`engine/patches/ios-wiring/apply.sh` 幂等地实现了它，全部用 `CONFIG_IOS_BRIDGE` 宏包住：
+
+| 挂载点 | 作用 |
+| --- | --- |
+| `hw/goldfish_fb.c:goldfish_fb_init()` | 注册 `DisplayUpdateListener`，把 32bpp BGRX surface 交给 `qemu_ios_glue_on_frame()` |
+| `vl-android.c:main_loop_wait()` | 每轮抽事件队列，`qemu_ios_glue_pump_events()` 翻译成 `user_event_key/mouse/generic` 进 goldfish_events |
+| `vl-android.c:main()` | 进/出主循环时通知 `qemu_ios_vm_started/stopped()` |
+| `Makefile.target` | `IOS_BRIDGE=1` 时把 bridge 的 .c 纳入核心可执行 |
+
+验证：`bash scripts/build-qemu-aarch64.sh --bridge` 从 pristine 源码一条命令完成
+两个补丁 + configure + 带接线的完整链接，产出可运行 `qemu-android-arm`，
+`qemu_ios_glue_on_frame` / `pump_events` / `qemu_ios_vm_started/stopped` 符号齐备。
+重复执行幂等，不打重复代码。**这是 Linux aarch64 上的链接验证，不是 iOS 运行验证** ——
+它证明接线本身正确、符号能解析，不证明 Android 画面真的送到 Swift。
+
+### 2.6 命令行参数已按实机源码校正（不是猜的）
 
 | 参数 | 之前（错） | 现在（对） | 依据 |
 | --- | --- | --- | --- |
@@ -144,7 +174,7 @@ QEMU 侧参数被正确接受（nand 映射、boot properties、kernel cmdline �
 但内核解压阶段反复重启（`Uncompressing Linux...` 循环），未到 Android init。
 因此**镜像与命令行组合尚未拿到「成功进入桌面」的证据**，不能写成已验证。
 
-### 2.6 性能预期
+### 2.7 性能预期
 
 即使 TCG 问题解决，纯软件翻译 ARM32 guest 也很慢。参考同类项目，Android 4.0.4
 启动大约数分钟，桌面滑动个位数帧率。如果再叠加 iOS 非 JIT 的 TCG interpreter，
@@ -163,7 +193,8 @@ QEMU 侧参数被正确接受（nand 映射、boot properties、kernel cmdline �
 | aarch64 TCG 后端 | **已验证** —— 交叉编译 TCG 核心并在 qemu-aarch64-static 下实际执行 6 组生成的 TB |
 | QEMU 完整交叉编译（Linux aarch64） | **已验证** —— `build-qemu-aarch64.sh` 从干净状态产出 `emulator-target-arm.a` + 可运行 `qemu-android-arm`，aarch64 后端符号齐备 |
 | 引擎命令行参数 | **已按源码校正**；自建 aarch64 QEMU 能在 qemu-user 下跑到 Android launcher 的 AVD setup 才停（非 TCG 问题），未进 guest 执行 |
-| QEMU 链接为 iOS arm64 库 | **未做** —— 需 Xcode/iOS SDK + glib/pixman iOS 库 + `vl-android.c` 主循环/`O_DIRECT` 改造；iOS JIT 策略见 2.3 |
+| 宿主 ABI 接线 | **已验证** —— `ios-wiring/apply.sh` 把取帧/输入/运行态挂进 QEMU，`--bridge` 完整链接通过、符号齐备、幂等 |
+| QEMU 链接为 iOS arm64 库 | **未做** —— 需 Xcode/iOS SDK + glib/pixman iOS 库 + `O_DIRECT` 等 POSIX 适配（主循环本身无需重写，见 2.5）；iOS JIT 策略见 2.3 |
 | 真机启动 Android | **未做** |
 | 界面视觉 | **未在真机核对**，按设计稿的尺寸与色值实现 |
 

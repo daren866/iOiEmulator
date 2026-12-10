@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# 把宿主 ABI 层（engine/host/）接到 QEMU1 源码：显示取帧 + 输入注入 + 运行态。
+#
+# 这是 engine/host/README.md 里描述的「4 行接线」的可复现实现。
+# 所有改动都用 `#ifdef CONFIG_IOS_BRIDGE` 包住：默认 Linux aarch64 交叉编译
+# 不受影响，只有 iOS 构建定义该宏时才生效。
+#
+# 幂等：重复执行只会检查并跳过已应用的改动。
+set -euo pipefail
+
+PATCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+QEMU_DIR="${1:-$(cd "$PATCH_DIR/../../.." && pwd)/engine/vendor/qemu-android-4.0.4_r2.1}"
+HOST_DIR="$(cd "$PATCH_DIR/../.." && pwd)/host"
+
+if [ ! -f "$QEMU_DIR/hw/goldfish_fb.c" ]; then
+  echo "ERROR: 不是 QEMU1 源码树: $QEMU_DIR" >&2
+  exit 2
+fi
+if [ ! -f "$HOST_DIR/qemu_ios_ui.h" ]; then
+  echo "ERROR: 找不到宿主 ABI 头文件: $HOST_DIR/qemu_ios_ui.h" >&2
+  exit 3
+fi
+
+# 宿主 ABI 头与 glue 源拷进 vendor 树，让 QEMU 的 Makefile 能直接编译。
+mkdir -p "$QEMU_DIR/ios_bridge"
+cp "$HOST_DIR/qemu_ios_ui.h" "$QEMU_DIR/ios_bridge/qemu_ios_ui.h"
+cp "$HOST_DIR/qemu_ios_ui.c" "$QEMU_DIR/ios_bridge/qemu_ios_ui.c"
+cp "$HOST_DIR/qemu_ios_glue.c" "$QEMU_DIR/ios_bridge/qemu_ios_glue.c"
+
+python3 - "$QEMU_DIR" <<'PY'
+import sys, pathlib
+root = pathlib.Path(sys.argv[1])
+
+def patch(rel, old, new):
+    p = root / rel
+    s = p.read_text()
+    if new in s:
+        print("skip (already applied)", rel)
+        return
+    if old not in s:
+        raise SystemExit(f"patch anchor missing in {rel}: {old[:70]!r}")
+    p.write_text(s.replace(old, new, 1))
+    print("patched", rel)
+
+# --- 1. 显示：goldfish_fb_init 里注册 Android 专用的 DisplayUpdateListener -----
+# 用 s->ds 而非全局 display_state——后者在这个分支里不是全局变量。
+fb_hook = '''
+#ifdef CONFIG_IOS_BRIDGE
+/* iOS 宿主取帧：注册到 CONFIG_ANDROID 的 update_listeners 链。
+ * surface 是 32bpp BGRX，与 ABI 约定的 BGRA 逐字节一致，无需转换。 */
+#include "ios_bridge/qemu_ios_ui.h"
+extern void qemu_ios_glue_on_frame(const void *data, int width, int height);
+static void ios_fb_update(void *opaque, int x, int y, int w, int h)
+{
+    DisplayState *ds = (DisplayState *)opaque;
+    (void)x; (void)y; (void)w; (void)h;
+    if (ds && ds->surface && ds->surface->data)
+        qemu_ios_glue_on_frame(ds->surface->data,
+                               ds->surface->width, ds->surface->height);
+}
+static DisplayUpdateListener ios_fb_listener = {
+    .opaque = NULL, .dpy_update = ios_fb_update, .next = NULL
+};
+#endif
+'''
+patch("hw/goldfish_fb.c",
+      '#include "console.h"\n',
+      '#include "console.h"\n' + fb_hook)
+
+patch("hw/goldfish_fb.c",
+      '''    s->ds = graphic_console_init(goldfish_fb_update_display,
+                                 goldfish_fb_invalidate_display,
+                                 NULL,
+                                 NULL,
+                                 s);
+''',
+      '''    s->ds = graphic_console_init(goldfish_fb_update_display,
+                                 goldfish_fb_invalidate_display,
+                                 NULL,
+                                 NULL,
+                                 s);
+#ifdef CONFIG_IOS_BRIDGE
+    ios_fb_listener.opaque = s->ds;
+    register_displayupdatelistener(s->ds, &ios_fb_listener);
+#endif
+''')
+
+# --- 2. 输入：主循环每轮抽事件队列 -------------------------------------------
+# main_loop_wait 每次 select 前调用，把 Swift 侧队列里的按键/触摸翻译成
+# user_event_key/mouse/generic，最终进 goldfish_events 设备。
+patch("vl-android.c",
+      'void main_loop_wait(int timeout)\n{\n    fd_set rfds, wfds, xfds;',
+      '''#ifdef CONFIG_IOS_BRIDGE
+extern void qemu_ios_glue_pump_events(void);
+#endif
+
+void main_loop_wait(int timeout)
+{
+    fd_set rfds, wfds, xfds;
+#ifdef CONFIG_IOS_BRIDGE
+    qemu_ios_glue_pump_events();
+#endif''')
+
+# --- 3. 运行态：qemu_main 进入/退出主循环时通知宿主 ---------------------------
+patch("vl-android.c",
+      '    main_loop();\n',
+      '''#ifdef CONFIG_IOS_BRIDGE
+{
+    extern void qemu_ios_vm_started(void);
+    extern void qemu_ios_vm_stopped(void);
+    qemu_ios_vm_started();
+    main_loop();
+    qemu_ios_vm_stopped();
+}
+#else
+    main_loop();
+#endif
+''')
+
+# --- 4. 链接：把 bridge 的 .c 纳入核心可执行的源码列表 ------------------------
+# 用 Make 变量 IOS_BRIDGE=1 控制（与 C 宏 CONFIG_IOS_BRIDGE 配套使用）。
+# bridge 源引用 user_event_*（在 emulator-libqemu 里），放在最终可执行里解析。
+# 注意：不能把 ifdef 塞进反斜杠续行里，必须在赋值结束后用 += 追加。
+patch("Makefile.target",
+      '''$(call gen-hx-header,qemu-monitor.hx,qemu-monitor.h,monitor.c)
+''',
+      '''ifdef IOS_BRIDGE
+LOCAL_SRC_FILES += ios_bridge/qemu_ios_ui.c ios_bridge/qemu_ios_glue.c
+LOCAL_CFLAGS += -DCONFIG_IOS_BRIDGE=1 -I$(LOCAL_PATH)/ios_bridge
+endif
+
+$(call gen-hx-header,qemu-monitor.hx,qemu-monitor.h,monitor.c)
+''')
+PY
+
+echo "IOS_WIRING_APPLIED=$QEMU_DIR"
