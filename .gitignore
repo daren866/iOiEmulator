@@ -13,3 +13,7 @@ buildServer.json
 # Android 4.0.4 镜像：CI 打包前现拉，不入库
 iOiEmulator/AndroidImage/*
 !iOiEmulator/AndroidImage/.gitkeep
+
+# 本地调试 core dump
+core.*
+*.core

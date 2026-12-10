@@ -86,21 +86,22 @@ Swift 侧同时保留 `androidKeyCode` 供 UI/日志使用。
 
 这两条不是「再写点代码」就能绕过的，必须先做取舍：
 
-**(a) TCG 没有 aarch64 后端。** AOSP `android-4.0.4_r2.1` 的 QEMU 是 0.13 时代，
-`tcg/` 下只有 `arm`（32 位 ARM host）、`i386`、`x86_64`、`ppc`、`ppc64`、`sparc`、`hppa`，
-**没有 `tcg/aarch64`**。aarch64 host 支持到 QEMU 2.1 才出现。
-iOS 11 起不允许 32 位 App，iOS 15 上不可能跑一个 armv7 的宿主二进制。
-可选路径：
+**(a) TCG 没有 aarch64 后端 —— 路线 A 已实装。** AOSP `android-4.0.4_r2.1`
+的 QEMU 是 0.13 时代，`tcg/` 下原本只有 32 位 ARM / i386 / x86_64 / PPC / SPARC / hppa。
+iOS 15 不允许 32 位 App。现已把 QEMU 2.x 的 aarch64 指令编码移植成 0.13 兼容的后端，
+见 [`engine/patches/tcg-aarch64/`](../engine/patches/tcg-aarch64/)：
 
-| 路径 | 做法 | 代价 |
-| --- | --- | --- |
-| A. 移植 TCG | 把 QEMU 2.1+ 的 `tcg/aarch64` 接进 QEMU1 的旧 TCG IR | `tcg-opc.h` 约束体系与 2.x 不同，softmmu 快路径的 host asm 也要补；数千行新代码 |
-| B. 换 QEMU2 | 用 AOSP `emu-2.4-release`（有 `tcg/aarch64` 和 QOM 版 goldfish 设备），写一个 32 位 goldfish machine 并移植 `goldfish_nand` | QOM/设备树接线量大，但代码生成后端不用重写 |
-| C. 缩小目标 | 承认只能在有 JIT 权限的环境跑 | 见下一条 |
+- 0.13 的 `TCGv` 是整数索引，2.4 是指针，因此只复用编码定义，重写全部核心接口
+- 验证：`test-aarch64-tcg.sh` 用 aarch64 交叉工具链编译 TCG 核心，在
+  `qemu-aarch64-static` 下实际生成并执行 6 组 TB（add/sub/and/setcond/shr/qemu_ld8u），全部通过
+- 仍属**最小化可用后端**：softmmu 每次访存都调 helper，无 TLB 快路径；可选 opcode 全关；
+  `goto_tb` 走间接表。这些是正确性问题之外的性能债，后续可逐项补回
 
-实测辅助结论：`emu-2.4-release` 的 `tcg/aarch64/` 与
-`hw/{display,gpio,intc,input,misc,timer}/goldfish_*.c` 都在，
-但它的 `hw/arm/` 只有 64 位 `ranchu.c`，**没有 32 位 goldfish machine**。
+其他路线（未选）：B = 用 `emu-2.4-release`（自带 `tcg/aarch64` + QOM goldfish），
+但要补 32 位 goldfish machine 与 `goldfish_nand`；C = 接受 JIT entitlement 侧载。
+
+实测辅助结论：`emu-2.4-release` 的 `hw/arm/` 只有 64 位 `ranchu.c`，没有 32 位 goldfish machine。
+
 
 **(b) iOS 的 JIT 策略。** TCG 要 `mmap(PROT_READ|PROT_WRITE)` 写代码再
 `mprotect(PROT_READ|PROT_EXEC)`。普通侧载的第三方 App 拿不到这个权限。
@@ -144,8 +145,9 @@ QEMU 侧参数被正确接受（nand 映射、boot properties、kernel cmdline �
 | 镜像拉取与内嵌 | **已验证** —— 脚本本地跑通，四个文件产出且 gzip 完整性通过；CI 的 `ANDROID_IMAGE_EMBEDDED=true` |
 | 引擎源码锁定 | **已验证** —— 浅克隆成功，commit 与 tag 一致，19 个 goldfish 文件齐备 |
 | 宿主 ABI 层 | **已验证** —— Linux 上 `-Wall -Wextra -Werror` 编译 + 自测通过 |
+| aarch64 TCG 后端 | **已验证** —— 交叉编译 TCG 核心并在 qemu-aarch64-static 下实际执行 6 组生成的 TB |
 | 引擎命令行参数 | **已按源码校正**，但真实引导只到「内核解压循环」，未进 Android init |
-| 引擎交叉编译（QEMU 核心） | **阻塞** —— 缺 `tcg/aarch64` + iOS JIT 策略，见 2.3 |
+| QEMU 完整交叉编译 | **未做** —— TCG 后端只是其中一块，`vl-android.c` 主循环/`O_DIRECT`/依赖库仍需改造；iOS JIT 策略见 2.3 |
 | 真机启动 Android | **未做** |
 | 界面视觉 | **未在真机核对**，按设计稿的尺寸与色值实现 |
 
