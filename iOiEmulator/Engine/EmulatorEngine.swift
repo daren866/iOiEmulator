@@ -14,6 +14,16 @@ enum EngineStatus: Equatable {
         case .failed(let reason): return "失败 · \(reason)"
         }
     }
+
+    /// 启动页「- 开始」一行的文案。
+    var bootLine: String {
+        switch self {
+        case .notLinked: return "引擎未链接"
+        case .loading: return "开启服务中"
+        case .running: return "已进入安卓"
+        case .failed: return "启动失败"
+        }
+    }
 }
 
 enum GuestTouchPhase {
@@ -22,33 +32,56 @@ enum GuestTouchPhase {
     case ended
 }
 
+/// 悬浮窗按钮映射到 Android `KeyEvent` 的 keycode。
+/// 数值取自 `frameworks/base/core/java/android/view/KeyEvent.java`。
+enum GuestKey {
+    case back
+    case home
+    case appSwitch
+    case power
+    case volumeUp
+    case volumeDown
+
+    var androidKeyCode: Int32 {
+        switch self {
+        case .back: return 4         // KEYCODE_BACK
+        case .home: return 3         // KEYCODE_HOME
+        case .appSwitch: return 187  // KEYCODE_APP_SWITCH
+        case .power: return 26       // KEYCODE_POWER
+        case .volumeUp: return 24    // KEYCODE_VOLUME_UP
+        case .volumeDown: return 25  // KEYCODE_VOLUME_DOWN
+        }
+    }
+}
+
 /// 引擎抽象层。移植完成后由 `QemuEngineBridge` 实现，
-/// 把 libqemu-arm 导出的 `qemu_ios_*` ABI 包装成 Swift 可调用接口。
+/// 把 libqemu-arm 导出的宿主 ABI 包装成 Swift 可调用接口。
 protocol EmulatorEngine: AnyObject {
     var status: EngineStatus { get }
     var frameWidth: Int { get }
     var frameHeight: Int { get }
-    /// machineOptions 形如 "iPod-Touch-1G,bootrom=…,iboot=…,nand=…,nand-overlay=…"，
-    /// 作为单个 `-M` 参数传入（引擎硬性要求这些机器选项）。
-    func start(machineOptions: String) throws
+    func start(configuration: VMConfiguration) throws
     func stop()
     func sendTouch(x: Double, y: Double, phase: GuestTouchPhase)
+    func sendKey(_ key: GuestKey)
     func restoreSnapshot(at path: String) throws
 }
 
-/// 当前默认实现是显式占位：调用即报错，而不是伪装成"能跑的模拟器"。
+/// 当前默认实现是显式占位：调用即报错，而不是伪装成「能跑的模拟器」。
 final class UnavailableEngine: EmulatorEngine {
     private(set) var status: EngineStatus = .notLinked
     let frameWidth: Int = 0
     let frameHeight: Int = 0
 
-    func start(machineOptions: String) throws {
+    func start(configuration: VMConfiguration) throws {
         throw EngineError.notLinked
     }
 
     func stop() {}
 
     func sendTouch(x: Double, y: Double, phase: GuestTouchPhase) {}
+
+    func sendKey(_ key: GuestKey) {}
 
     func restoreSnapshot(at path: String) throws {
         throw EngineError.notLinked
@@ -58,6 +91,7 @@ final class UnavailableEngine: EmulatorEngine {
 enum EngineError: LocalizedError {
     case notLinked
     case alreadyLaunched
+    case imageMissing(String)
     case invalidFrame
 
     var errorDescription: String? {
@@ -65,7 +99,9 @@ enum EngineError: LocalizedError {
         case .notLinked:
             return "libqemu-arm 尚未编译进本 App。请按 docs/PORTING.md 完成引擎移植。"
         case .alreadyLaunched:
-            return "QEMU 一个进程只能启动一次（qemu-ios-ui.h 约束），请重启 App。"
+            return "QEMU 一个进程只能启动一次，请重启 App。"
+        case .imageMissing(let detail):
+            return "IPA 内缺少 Android 4.0.4 镜像：\(detail)。请用 scripts/fetch-android-image.sh 重新打包。"
         case .invalidFrame:
             return "引擎返回的帧缓冲无效。"
         }

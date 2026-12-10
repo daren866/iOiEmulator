@@ -9,5 +9,7 @@ engine/prebuilt/
 .DS_Store
 buildServer.json
 *.ipa
-firmware-kit/vendor/
-firmware-kit/target/
+
+# Android 4.0.4 镜像：CI 打包前现拉，不入库
+iOiEmulator/AndroidImage/*
+!iOiEmulator/AndroidImage/.gitkeep

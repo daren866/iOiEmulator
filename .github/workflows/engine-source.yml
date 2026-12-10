@@ -1,36 +1,35 @@
-name: "引擎 ① 源码锁定与 iOS 能力清单 (macOS arm64)"
+name: "引擎 ① 源码校验 (macOS arm64)"
 
-# 本流水线全部阶段都显式跑在 Apple Silicon macOS runner 上。
-# QEMU 交叉编译 iOS 依赖 Xcode / xcrun / iphoneos SDK，只有 macOS runner 具备。
+# 校验引擎源码能不能按 engine/SOURCES.json 的锁定取到、且 commit 对得上。
+#
+# 目标引擎：AOSP 的 QEMU 分支 platform/external/qemu @ android-4.0.4_r2.1。
+# 锁定锚点是 git commit（不是 tarball 哈希）——android.googlesource.com 的
+# +archive 是服务端动态打包，同一 ref 两次下载字节数都不同，文件哈希不可复现。
 on:
   workflow_call:
     outputs:
-      manifest_path:
-        description: "生成的源码清单路径"
-        value: ${{ jobs.source.outputs.manifest_path }}
+      commit:
+        description: "校验通过的引擎 commit"
+        value: ${{ jobs.source.outputs.commit }}
   workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
-  # 所有中间产物集中到一个目录，方便跨 job / 跨 workflow 传递
   WORK: ${{ github.workspace }}/.engine-work
 
 jobs:
   source:
-    name: 下载 → SHA256 校验 → 生成清单
+    name: 浅克隆 → commit 校验 → goldfish 设备清单
     runs-on: macos-15
     timeout-minutes: 30
     outputs:
-      manifest_path: ${{ steps.manifest.outputs.path }}
+      commit: ${{ steps.fetch.outputs.commit }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # 历史提交经 force-push 改写，runner 增量 checkout 缓存可能把工作树文件
-      # 留在旧版（HEAD 已指向新 commit，但个别文件未重新物化）。强制把全部
-      # 跟踪文件重新对齐到目标 commit，避免「git log 是新版、运行的却是旧文件」。
       - name: 强制刷新工作树到目标提交
         run: |
           git fetch --force origin "${{ github.sha }}"
@@ -43,27 +42,36 @@ jobs:
           echo "arch      : $(uname -m)"
           xcodebuild -version
           echo "iphoneos  : $(xcrun --sdk iphoneos --show-sdk-version)"
-          echo "sdk path  : $(xcrun --sdk iphoneos --show-sdk-path)"
 
-      - name: 拉取并校验两份锁定源码
+      - name: 拉取引擎源码并校验 commit
+        id: fetch
         env:
-          ENGINE_DEST: ${{ env.WORK }}/tarballs
-        run: bash scripts/fetch-engine.sh
+          ENGINE_DEST: ${{ env.WORK }}/engine
+        run: |
+          bash scripts/fetch-engine.sh
+          SRC="$ENGINE_DEST/qemu-android-4.0.4_r2.1"
+          COMMIT="$(cat "$SRC/.commit")"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
 
-      - name: 解包并生成 iOS 宿主能力清单
-        id: manifest
-        env:
-          WORK: ${{ env.WORK }}
-        run: bash scripts/engine-source-manifest.sh
+      - name: 列出 goldfish 设备模型（Android 4.0.4 镜像的运行前提）
+        run: |
+          SRC="$ENGINE_DEST/qemu-android-4.0.4_r2.1"
+          echo "== hw/goldfish_* =="
+          ls "$SRC/hw/" | grep '^goldfish' | sed 's/^/  /'
+          echo
+          echo "== 关键设备是否齐备 =="
+          for f in goldfish_pipe.c goldfish_events_device.c goldfish_nand.c \
+                   goldfish_fb.c goldfish_audio.c goldfish_battery.c; do
+            if [ -f "$SRC/hw/$f" ]; then echo "  OK   $f"; else echo "  MISS $f"; fi
+          done
+          echo
+          echo "== 构建入口 =="
+          ls "$SRC"/android-configure.sh && echo "  （注意：不是上游的 configure）"
 
-      - name: 上传源码包与清单
+      - name: 上传源码树供后续步骤复用
         uses: actions/upload-artifact@v4
         with:
           name: engine-source
-          path: |
-            ${{ env.WORK }}/tarballs/
-            ${{ env.WORK }}/manifest.json
-            ${{ env.WORK }}/qemu-ios-ui.h
+          path: ${{ env.WORK }}/engine/qemu-android-4.0.4_r2.1/
           retention-days: 7
-          if-no-files-found: error
           compression-level: 6

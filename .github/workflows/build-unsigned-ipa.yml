@@ -3,8 +3,13 @@ name: Build Unsigned IPA and Publish to Releases
 # 每次提交自动打包：显式跑在 Apple Silicon macOS runner 上
 # （xcodebuild / iphoneos SDK 只有 macOS 提供；公开仓库免费且不限时长）。
 #
+# 本 workflow 做三件事：
+#   1) 拉 Android 4.0.4 镜像（约 98 MB zip → 解出 2.6 GB → 压成 557 MB 资源）
+#   2) Tuist 生成工程，把镜像作为资源打进 bundle
+#   3) xcodebuild 出未签名 arm64 IPA，ldid 伪签名，发 Release
+#
 # 也可被 engine-pipeline.yml 通过 workflow_call 调用，此时会尝试把
-# 同一 run 内 ③ 产出的 libqemu-arm.a 链接进 IPA。
+# 同一 run 内产出的 libqemu-arm.a 链接进 IPA。
 on:
   push:
     branches: ['**']
@@ -16,11 +21,11 @@ on:
         type: string
         required: false
         default: ""
-      firmware_artifact:
-        description: "同 run 内固件制备库 artifact 名（留空则尝试 firmware-kit-latest Release）"
-        type: string
+      skip_image:
+        description: "跳过镜像拉取（只出界面外壳）"
+        type: boolean
         required: false
-        default: ""
+        default: false
   workflow_dispatch:
     inputs:
       engine_artifact:
@@ -28,11 +33,11 @@ on:
         type: string
         required: false
         default: ""
-      firmware_artifact:
-        description: "固件制备库 artifact 名（留空则尝试 firmware-kit-latest Release）"
-        type: string
+      skip_image:
+        description: "跳过镜像拉取（只出界面外壳，IPA 会小很多）"
+        type: boolean
         required: false
-        default: ""
+        default: false
 
 permissions:
   contents: write
@@ -55,9 +60,10 @@ env:
 
 jobs:
   build:
-    name: Build arm64 unsigned IPA
+    name: Build arm64 unsigned IPA (Android 4.0.4)
     runs-on: macos-15
-    timeout-minutes: 60
+    # 镜像下载 + 解压 + gzip（2 GB）+ 557 MB 资源进 archive，给足时间
+    timeout-minutes: 120
 
     steps:
       - name: Checkout
@@ -83,6 +89,21 @@ jobs:
           echo "commit=${GITHUB_SHA}"
           echo "ref=${GITHUB_REF_NAME}"
 
+      # ------------------------------------------------------------------
+      # 镜像：下载 → 校验 SHA1 → 取出 4 个启动件 → 压 userdata
+      # 产物落在 iOiEmulator/AndroidImage/，Tuist 会作为资源打进 bundle。
+      # ------------------------------------------------------------------
+      - name: 准备 Android 4.0.4 镜像（内嵌进 IPA）
+        if: ${{ !inputs.skip_image }}
+        run: bash scripts/fetch-android-image.sh
+
+      - name: 镜像概况
+        if: ${{ !inputs.skip_image }}
+        run: |
+          D=iOiEmulator/AndroidImage
+          ls -lh "$D"/android404_* | awk '{print "  " $5 "  " $9}'
+          echo "镜像合计：$(du -sh "$D" | cut -f1)"
+
       - name: 下载同 run 的引擎产物（可选）
         if: ${{ github.event_name != 'push' && inputs.engine_artifact != '' }}
         uses: actions/download-artifact@v4
@@ -90,14 +111,6 @@ jobs:
         with:
           name: ${{ inputs.engine_artifact }}
           path: ${{ env.ENGINE_ARTIFACT_DIR }}
-
-      - name: 下载同 run 的固件制备库（可选）
-        if: ${{ github.event_name != 'push' && inputs.firmware_artifact != '' }}
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: ${{ inputs.firmware_artifact }}
-          path: ${{ env.ENGINE_ARTIFACT_DIR }}/firmware-kit
 
       - name: 准备引擎链接（缺失则照常产出外壳 IPA）
         id: engine
@@ -191,11 +204,27 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP_BUNDLE/Info.plist" || true
           codesign -dv "$BIN" 2>&1 || echo "（预期：未签名）"
 
+      - name: 校验镜像确实进了 .app
+        if: ${{ !inputs.skip_image }}
+        run: |
+          APP_BUNDLE=$(find "${ARCHIVE_PATH}/Products/Applications" -maxdepth 1 -name '*.app' -type d | head -n 1)
+          MISSING=0
+          for f in android404_kernel android404_ramdisk android404_system android404_userdata.gz; do
+            if find "$APP_BUNDLE" -name "$f" -print -quit | grep -q .; then
+              echo "OK   $f"
+            else
+              echo "::error::.app 里找不到 $f"
+              MISSING=1
+            fi
+          done
+          [ "$MISSING" -eq 0 ] || exit 1
+          du -sh "$APP_BUNDLE"
+
       - name: Package IPA
         id: package
         run: |
           SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
-          export IPA_NAME="${APP_NAME}_unsigned_arm64_${SHORT_SHA}_b${GITHUB_RUN_NUMBER}.ipa"
+          export IPA_NAME="${APP_NAME}_android404_arm64_${SHORT_SHA}_b${GITHUB_RUN_NUMBER}.ipa"
           echo "IPA_NAME=${IPA_NAME}" >> "$GITHUB_ENV"
           echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
           bash scripts/package-ipa.sh
@@ -208,7 +237,7 @@ jobs:
           unzip -l "$IPA" | grep -E "Payload/${APP_NAME}\.app/${APP_NAME}$"
           echo "大小：$(du -h "$IPA" | cut -f1)"
           cat "${IPA_DIR}/SHA256SUMS"
-          grep -E "^engine_linked" "${IPA_DIR}/build-info.txt" || true
+          grep -E "^engine_linked|^android_image" "${IPA_DIR}/build-info.txt" || true
 
       - name: Upload to Actions Artifacts (backup)
         uses: actions/upload-artifact@v4
@@ -227,7 +256,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: build-${{ github.run_number }}
           target_commitish: ${{ github.sha }}
-          name: "iOiEmulator 未签名 IPA · build #${{ github.run_number }}"
+          name: "iOi模拟机 未签名 IPA · build #${{ github.run_number }}"
           prerelease: true
           body: |
             ### 未签名 arm64 IPA（自用 / 侧载）
@@ -239,11 +268,16 @@ jobs:
             | 触发 | `${{ github.event_name }}` |
             | 文件名 | `${{ steps.package.outputs.ipa_name }}` |
             | Runner | `macos-15`（Apple Silicon） |
-            | 引擎 | `${{ steps.engine.outputs.engine_linked == 'true' && 'libqemu-arm 已链接（未经真机验证）' || '未接入 qemu-ios（见 docs/PORTING.md）' }}` |
+            | 目标系统 | iOS 15.0+ / arm64 |
+            | 内嵌镜像 | `${{ inputs.skip_image && '未内嵌（skip_image）' || 'Android 4.0.4 (API 15) goldfish arm，约 557 MB' }}` |
+            | 引擎 | `${{ steps.engine.outputs.engine_linked == 'true' && 'libqemu-arm 已链接（未经真机验证）' || '未接入 QEMU（见 docs/PORTING.md）' }}` |
 
             > 该 IPA 未做 Apple 签名。可用 TrollStore 直接安装，或用
             > AltStore / SideStore / Sideloadly 用自己的证书重签后安装。
-            > 校验值见 `SHA256SUMS`。引擎流水线见 `engine-pipeline.yml`。
+            > 校验值见 `SHA256SUMS`。
+
+            **界面已完成**（设置页 / 启动页 / 悬浮控制窗）；**引擎尚未跑通** ——
+            详见 `docs/PORTING.md` 里「还剩什么」一节。
           files: |
             ${{ env.IPA_DIR }}/*.ipa
             ${{ env.IPA_DIR }}/SHA256SUMS

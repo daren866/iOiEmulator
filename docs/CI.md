@@ -1,67 +1,60 @@
 # CI 流水线
 
-所有 workflow 都**显式运行 `runs-on: macos-15`**（Apple Silicon M1，3 核 / 7 GB / 14 GB SSD，公开仓库免费且不限时长）。`xcodebuild`、`xcrun`、`iphoneos SDK` 只有 macOS runner 提供，iOS 交叉编译无处可替。
+三个 workflow，全部 `runs-on: macos-15`（Apple Silicon）。
 
-## 多个 YAML 的分工
-
-| 文件 | 触发 | 职责 | 主要产物 |
+| 文件 | 触发 | 职责 | 产物 |
 | --- | --- | --- | --- |
-| [`build-unsigned-ipa.yml`](../.github/workflows/build-unsigned-ipa.yml) | `push` / `workflow_dispatch` / `workflow_call` | **每次提交自动打包**未签名 arm64 IPA 并发布到 Releases | `unsigned-ipa-N` artifact + `build-N` Release |
-| [`engine-source.yml`](../.github/workflows/engine-source.yml) | `workflow_call` / `workflow_dispatch` | ① 拉取两份锁定源码、SHA256 校验、核验 iOS 嵌入层并生成清单 | `engine-source` artifact |
-| [`engine-sysroot.yml`](../.github/workflows/engine-sysroot.yml) | `workflow_call` / `workflow_dispatch` | ② 交叉编译 iOS arm64 静态依赖 | `ios-sysroot` artifact |
-| [`engine-build.yml`](../.github/workflows/engine-build.yml) | `workflow_call` / `workflow_dispatch` | ③ QEMU `configure` →（可选）`ninja` → `libqemu-arm.a` | `qemu-engine` artifact + `engine-latest` Release |
-| [`engine-pipeline.yml`](../.github/workflows/engine-pipeline.yml) | `workflow_dispatch` | 手动一键串起 ①→②→③→④ | 同上全部 |
+| [`build-unsigned-ipa.yml`](../.github/workflows/build-unsigned-ipa.yml) | `push` / `workflow_dispatch` / `workflow_call` | **主链路**：拉镜像 → Tuist → archive → IPA → 发 Release | `.ipa` + `SHA256SUMS` + `build-info.txt` |
+| [`engine-source.yml`](../.github/workflows/engine-source.yml) | `workflow_call` / `workflow_dispatch` | 浅克隆引擎源码、校验 commit、列 goldfish 设备 | `engine-source` artifact |
+| [`engine-pipeline.yml`](../.github/workflows/engine-pipeline.yml) | `workflow_dispatch` | ① 源码校验 → ② 打包，一键串跑 | 同主链路 |
 
-`engine-pipeline.yml` 用 `workflow_call` 调用前三者，被调用的 jobs 与调用者**属于同一个 run**，因此 `actions/upload-artifact@v4` / `download-artifact@v4` 直接共享产物，不需要传 `run-id`。每一步也都能在 Actions 页面单独手动触发调试。
+## 主链路做了什么
 
-> 设计取舍：`push` **不会**触发引擎编译（QEMU 全量编译动辄数十分钟）。提交只跑 45–60 秒的 IPA 打包；引擎流水线按需手动跑。引擎成功后产物发到 `engine-latest` Release，之后每次自动打包都会尝试下载它并条件链接。
+```
+checkout（强制对齐到目标 commit）
+  ↓
+scripts/fetch-android-image.sh      ← 下载 98 MB zip，校验 SHA1，取出 4 个启动件
+  ↓                                  产出 557 MB 到 iOiEmulator/AndroidImage/
+scripts/prepare-engine-link.sh      ← 有 libqemu-arm.a 就接入，没有就退化
+  ↓
+tuist generate                      ← Project.swift 条件化把镜像列为资源
+  ↓
+xcodebuild archive                  ← 未签名 arm64
+  ↓
+校验 4 个镜像文件确实在 .app 里       ← 防止「资源没打进 bundle」静默失败
+  ↓
+scripts/package-ipa.sh              ← ldid 伪签名 + zip + SHA256
+  ↓
+上传 artifact + 发 Release
+```
 
-## 自动打包流程（push）
+`push` 不触发引擎编译（那要几十分钟），只跑打包，约 15–25 分钟（大头是镜像下载与 gzip）。
 
-1. `Checkout` → 显示工具链（`sw_vers` / `uname -m` / `xcodebuild -version` / SDK 版本）
-2. **准备引擎链接**（`scripts/prepare-engine-link.sh`）：按「同 run artifact → `engine-latest` Release → 本地 `engine/prebuilt/`」顺序找 `libqemu-arm.a`；找不到不算错误，照常产出外壳 IPA，并把 `ENGINE_LINKED` 写进 `$GITHUB_ENV`
-3. `Install Tuist and ldid` — 固定版本 `4.215.0` 直连 GitHub Release 下载官方 `tuist.zip`，用 `SHASUMS256.txt` 校验，失败回退 gh-proxy 镜像；`ldid` 可选，缺失时只产出纯未签名 IPA
-4. `tuist generate --no-open` — `Project.swift` 按 `engine/prebuilt/libqemu-arm.a` 是否存在，条件纳入 `EngineLinked/` 桥接源码并追加 `OTHER_LDFLAGS`
-5. `xcodebuild clean archive` — `CODE_SIGNING_ALLOWED=NO` / `ARCHS=arm64` / `IPHONEOS_DEPLOYMENT_TARGET=15.0` / `SKIP_INSTALL=NO`
-6. `Verify archive binary` — `lipo -archs` 必须是 arm64，`codesign -dv` 预期未签名
-7. `Package IPA` — `scripts/package-ipa.sh`，`ldid -S` 做 ad-hoc 伪签名供 TrollStore，生成 `SHA256SUMS` 与 `build-info.txt`
-8. 上传 14 天 Artifacts 备份 + 发布 `build-N` prerelease（用自动 `GITHUB_TOKEN`，**不需要 PAT**）
+## 为什么没有「编译 QEMU」的 job
 
-自建 `build-N` tag 用 `tags-ignore: ['**']` 排除，不会造成循环触发（已实测）。
+目标引擎从 `qemu-ios`（meson/ninja，自带 `contrib/ios-app` 宿主层）换成了 AOSP QEMU 0.13 分支（`android-configure.sh` + make，**没有** iOS 宿主层）。原来那套流水线对这个源码树不适用，需要按新构建系统重写，还要先补 iOS 宿主嵌入层。
 
-## 引擎流水线（手动）
+与其留一个必然失败的 job，不如显式留空。打包链路本身不依赖引擎是否编通 —— 没有 `libqemu-arm.a` 时 `Project.swift` 自动退化成「界面外壳 + 内嵌镜像」。
 
-在 Actions → `引擎 ⋯ 全链编排` → Run workflow：
+## 手动触发
 
-| Input | 默认 | 说明 |
-| --- | --- | --- |
-| `configure_only` | `true` | 只跑 `configure`，几分钟给可诊断结果；关掉才执行完整 `ninja` + 静态库归档 |
-| `build_ipa` | `true` | 引擎阶段结束后重新打包 IPA |
-| `packages` | `libffi,pcre2,glib,pixman,proxy-libintl,libgpg-error,libgcrypt` | 依赖集合（openssl 对 iOS 非必需；libgcrypt 是便携引擎 PKE 的硬依赖，见下） |
-
-每个阶段都会产出报告：
-
-- `sysroot-report.json` — 逐包成功/失败、阶段、耗时、日志路径
-- `build-report.md` / `build-report.json` — configure 状态、依赖统计、引擎清单、失败日志末段
-- 报告同时写进 Actions Step Summary 和 `engine-latest` Release 说明
-
-依赖逐包独立编译、**失败不中断**，所以即使 glib 等某包没编成，CI 仍会给出精确的失败阶段与日志，而不是整条流水线静默挂掉。
-
-## 移除 UTM 全家桶的原因
-
-UTM 的 `scripts/build_dependencies.sh -p ios-tci -a arm64` 会连带编译 gstreamer / spice-gtk / ANGLE / Vulkan / MoltenVK / WebKit，并要求 `brew install llvm spirv-llvm-translator libxcb libxrandr` 等一整套 host 工具。在标准 macOS runner 的 3 核 / 14 GB 磁盘上几乎必然超时或撑爆磁盘。
-
-本仓库改用 `scripts/build-ios-deps.sh`，只编 `--without-default-features` 真正探测到的库，版本与 SHA256 直接取自 qemu-ios 源码包 `contrib/portable/dependencies.json`。
-
-其中 libgpg-error 1.53 / libgcrypt 1.11.2 取自源码包的 `contrib/portable/crypto-dependencies.json`。它们是**硬依赖**：`-DQEMU_IOS_PORTABLE_CRYPTO` 会让 `include/hw/arm/portable-crypto.h` 直接 `#include <gcrypt.h>` 并用 `gcry_mpi_*` 实现 S5L8920 PKE，`--disable-gcrypt` 只关掉 QEMU 自己的 cipher feature，绕不开这个头文件。libgpg-error 1.53 自带 `lock-obj-pub.aarch64-apple-darwin.h`，正好匹配 `--host=aarch64-apple-darwin`，cross 模式无需上游的 Android lock 补丁。
+- **只打包**：Actions → `Build Unsigned IPA` → Run workflow
+  - `skip_image=true` 可跳过镜像，出一个几十 MB 的纯界面外壳（调试界面很快）
+- **校验引擎源码**：Actions → `引擎 ① 源码校验` → Run workflow
+- **全链**：Actions → `引擎 ⋯ 源码校验 → 打包` → Run workflow
 
 ## 排查
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
-| `tuist: command not found` | Homebrew 无 `tuist` formula，`install.tuist.io` 在 runner 返回 403；工作流已改为固定版本直连 Release 下载 |
-| `glib-2.0.pc` 缺失 / configure 卡在 glib | ② 阶段 glib 未编成；看 `ios-sysroot` artifact 的 `status/glib.log`，iOS cross build 的 `cc.run()` 探测是最常见卡点 |
-| `ninja: command not found` / meson 报错 | ③ 的 Homebrew 安装步骤失败，看该步骤日志 |
-| `libtool` 归档报重复符号 | `build-engine-lib.sh` 把 sysroot 依赖合并进单个 `.a`，若 ninja 链接命令里已带同名库，检查 `engine-out/ENGINE_MANIFEST.json` 的 `archive_inputs` |
-| IPA 里 `engine_linked: false` | 没找到 `libqemu-arm.a`，属预期；先手动跑通引擎流水线并发布 `engine-latest` |
-| `ldid` 失败 | 降级为纯未签名 IPA，可用 AltStore / Sideloadly 重签 |
+| `fetch-android-image.sh` 报 SHA1 不符 | Google 更新了 `armeabi-v7a-15_r05.zip`。核对 `sys-img2-1.xml` 里的 checksum，改脚本顶部 `ZIP_SHA1` / `ZIP_BYTES` |
+| 镜像步骤超时 | runner 到 `dl.google.com` 慢。可先本地跑 `just fetch-image`，把 `iOiEmulator/AndroidImage/` 提交到临时分支（注意 550 MB，GitHub 单文件 100 MB 限制会拦，需 LFS 或拆分） |
+| `tuist generate` 报资源路径不存在 | `AndroidImage/` 里只有 `.gitkeep`。`Project.swift` 的 `androidImageReady` 靠 `android404_` 前缀判断，没有就自动不列资源 —— 若仍报错，检查是不是手工加过路径 |
+| `.app` 里找不到 `android404_system` | 资源没被打进 bundle。看 `tuist generate` 后 `.xcodeproj` 的 Resources 阶段；也可能是 `AndroidImage/*` 被 `.gitignore` 影响（`.gitkeep` 有 `!` 例外，其他文件本来就该忽略） |
+| `fetch-engine.sh` commit 不符 | 有人改了 tag 指向或 `SOURCES.json` 的 `commit`。两者必须一致 |
+| IPA 里镜像在但启动报「缺少镜像」 | `AndroidImage.url(for:)` 会探测 bundle 根和 `AndroidImage/` 子目录两处；若 Tuist 换了资源布局，两处都探测不到就补第三种路径 |
+| archive 体积暴涨 | 镜像 557 MB 是预期的。`skip_image=true` 可验证是不是镜像导致 |
+
+## 构建信息
+
+`build-info.txt` 会记录 `guest_os`、`android_image`（是否内嵌）、`android_image_kb`、`engine_linked`，方便事后核对某个 IPA 到底带了什么。

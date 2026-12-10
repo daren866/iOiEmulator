@@ -1,0 +1,10 @@
+# Android 4.0.4 镜像放置目录（内容不入库）
+#
+# scripts/fetch-android-image.sh 会把下面四个文件写到这里：
+#   android404_kernel       goldfish zImage（约 2.3 MB）
+#   android404_ramdisk      ramdisk.img（约 162 KB）
+#   android404_system       system.img，ext4 只读根分区（约 550 MB）
+#   android404_userdata.gz  userdata.img 的 gzip（约 17 MB，首启解压成 2 GiB）
+#
+# 二进制不入 git：单个文件远超 GitHub 100 MB 限制，且属 Google 分发的
+# SDK 系统镜像，不该复制进源码仓库。CI 在打包前现拉现用。

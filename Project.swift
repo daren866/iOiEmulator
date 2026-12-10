@@ -1,14 +1,16 @@
 import ProjectDescription
 import Foundation
 
-// iOiEmulator — unsigned iOS arm64 app shell for the qemu-ios / LightTouch engine.
+// iOiEmulator — 在 iOS arm64 上跑 Android 4.0.4 的未签名侧载 App。
 //
-// 条件链接：scripts/prepare-engine-link.sh 在 CI 里把 ③ 产出的引擎静态库
-// 放到 engine/prebuilt/ 后，Tuist 才会：
-//   1) 把工程根 EngineLinked/ 下的 Swift 桥接源码纳入编译
-//   2) 定义 ENGINE_LINKED 编译条件
-//   3) 追加静态库搜索路径与系统 framework 链接参数
-// 否则只编译外壳，IPA 照常产出。这样 push 自动打包不依赖引擎编译是否成功。
+// 两处条件化，都遵循同一个原则：**缺什么就退化成能装的壳，而不是让打包失败**。
+//
+// 1) 引擎：scripts/prepare-engine-link.sh 把引擎静态库放到 engine/prebuilt/ 后，
+//    Tuist 才纳入 EngineLinked/ 下的桥接源码、定义 ENGINE_LINKED、
+//    追加 -force_load 与依赖库搜索路径。
+// 2) 镜像：scripts/fetch-android-image.sh 把 Android 4.0.4 的四个启动件
+//    放进 iOiEmulator/AndroidImage/ 后，才把该目录作为资源打进 bundle。
+//    镜像缺失时 IPA 仍能装、能看界面，但启动会明确报「缺少镜像」。
 //
 // 引擎链接标志由 prepare-engine-link.sh 生成到 engine_libflags.txt：
 //   - libqemu-arm.a 用 -force_load 整体拉入（仅含 QEMU 显式对象 + 入口对象，
@@ -61,6 +63,20 @@ let appSources: SourceFilesList = engineLinked
     ? ["iOiEmulator/**/*.swift", "EngineLinked/**/*.swift"]
     : ["iOiEmulator/**/*.swift"]
 
+// Android 4.0.4 镜像：目录存在且非空才作为资源打入 bundle。
+// 只放 .gitkeep 时视为「未准备」，避免把空 glob 交给 Tuist。
+let androidImageDir = "\(projectRoot)/iOiEmulator/AndroidImage"
+let androidImageReady: Bool = {
+    guard let entries = try? fileManager.contentsOfDirectory(atPath: androidImageDir) else {
+        return false
+    }
+    return entries.contains { $0.hasPrefix("android404_") }
+}()
+
+let appResources: ResourceFileList = androidImageReady
+    ? ["iOiEmulator/Assets.xcassets", "iOiEmulator/AndroidImage/*"]
+    : ["iOiEmulator/Assets.xcassets"]
+
 let project = Project(
     name: "iOiEmulator",
     organizationName: "daren866",
@@ -74,7 +90,7 @@ let project = Project(
             deploymentTargets: deploymentTargets,
             infoPlist: .file(path: "iOiEmulator/Info.plist"),
             sources: appSources,
-            resources: ["iOiEmulator/Assets.xcassets", "iOiEmulator/firmware-catalog.json"]
+            resources: appResources
         )
     ]
 )

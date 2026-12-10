@@ -1,194 +1,103 @@
 import SwiftUI
 
+/// 根流程：设置 → 启动 → 安卓画面。
+///
+/// 三段式而不是 TabView —— 设计稿是「填参数 → 看开机 → 进系统」的单向流程，
+/// 中途没有并列的二级页面。
 struct ContentView: View {
-    @State private var selection: Int = 0
+
+    private enum Phase {
+        case settings
+        case booting
+        case running
+    }
+
+    @State private var phase: Phase = .settings
+    @State private var configuration = VMConfiguration()
+    @State private var controlsExpanded = false
+    @State private var failureDetail: String?
+
+    /// QEMU 一个进程只能启动一次，引擎因此是单例、只创建一次。
+    private let engine: EmulatorEngine = ContentView.makeEngine()
+
+    private let statusTimer = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        TabView(selection: $selection) {
-            NavigationView { StatusView() }
-                .navigationViewStyle(.stack)
-                .tabItem { Label("状态", systemImage: "gearshape") }
-                .tag(0)
+        ZStack {
+            switch phase {
+            case .settings:
+                SettingsView(configuration: $configuration, onStart: start)
 
-            NavigationView { BoardListView() }
-                .navigationViewStyle(.stack)
-                .tabItem { Label("设备", systemImage: "list.bullet") }
-                .tag(1)
+            case .booting:
+                BootView(
+                    configuration: configuration,
+                    statusLine: statusLine,
+                    onPreview: canPreview ? { enterPreview() } : nil,
+                    onCancel: canCancel ? { cancel() } : nil
+                )
 
-            NavigationView { FirmwareTab() }
-                .navigationViewStyle(.stack)
-                .tabItem { Label("固件", systemImage: "shippingbox") }
-                .tag(2)
-
-            NavigationView { GuideView() }
-                .navigationViewStyle(.stack)
-                .tabItem { Label("侧载", systemImage: "questionmark.circle") }
-                .tag(3)
+            case .running:
+                EmulatorView(engine: engine, controlsExpanded: $controlsExpanded)
+            }
+        }
+        .onReceive(statusTimer) { _ in
+            guard phase == .booting else { return }
+            if case .running = engine.status {
+                phase = .running
+            }
         }
     }
-}
 
-/// 链接引擎的 IPA 显示固件 tab（下载/导入 IPSW → 进程内 firmwarekit 制备 → 启动）；
-/// 外壳 IPA 显示占位说明。固件本身始终由使用者提供。
-private struct FirmwareTab: View {
-    var body: some View {
+    // MARK: - 状态
+
+    private var statusLine: String {
+        if let failureDetail {
+            return "启动失败：\(failureDetail)"
+        }
+        return engine.status.bootLine
+    }
+
+    /// 引擎未链接时允许进入界面预览：这样设计稿第三、四张的悬浮窗
+    /// 在没有可运行引擎的构建里也能看到，而不是把用户卡在启动页。
+    private var canPreview: Bool {
+        engine.status == .notLinked
+    }
+
+    private var canCancel: Bool {
+        engine.status == .notLinked || failureDetail != nil
+    }
+
+    // MARK: - 动作
+
+    private func start() {
+        failureDetail = nil
+        phase = .booting
+        do {
+            try engine.start(configuration: configuration)
+        } catch {
+            failureDetail = error.localizedDescription
+        }
+    }
+
+    private func cancel() {
+        engine.stop()
+        failureDetail = nil
+        phase = .settings
+    }
+
+    private func enterPreview() {
+        phase = .running
+    }
+
+    // MARK: - 引擎选择
+
+    /// 链接与否由 Project.swift 在生成工程时决定：
+    /// 存在 engine/prebuilt/libqemu-arm.a 时定义 ENGINE_LINKED 并编入桥接源码。
+    private static func makeEngine() -> EmulatorEngine {
 #if ENGINE_LINKED
-        FirmwareView()
+        return QemuEngineBridge.shared
 #else
-        List {
-            Section {
-                Text("本 IPA 是应用外壳（未链接引擎），固件导入与制备功能需要链接 libqemu-arm.a 与 libltfw.a 的构建。")
-                    .font(.footnote).foregroundColor(.secondary)
-            }
-        }
-        .navigationTitle("固件")
+        return UnavailableEngine()
 #endif
-    }
-}
-
-/// 引擎链接与否由 Project.swift 在生成工程时决定：
-/// 存在 engine/prebuilt/libqemu-arm.a 时定义 ENGINE_LINKED 并编入桥接源码。
-private func makeEngine() -> EmulatorEngine {
-#if ENGINE_LINKED
-    return QemuEngineBridge.shared
-#else
-    return UnavailableEngine()
-#endif
-}
-
-private struct StatusView: View {
-    private let engine: EmulatorEngine = makeEngine()
-
-    var body: some View {
-        List {
-            Section(header: Text("引擎")) {
-                statusRow("状态", engine.status.label, highlight: true)
-#if ENGINE_LINKED
-                statusRow("二进制", "libqemu-arm.a 已链接")
-                statusRow("TCG 后端", "TCI 解释器（无需 JIT）")
-#else
-                statusRow("二进制", "libqemu-arm 未链接")
-                statusRow("TCG 后端", "待接入 (TCI / TCTI)")
-#endif
-            }
-
-            Section(header: Text("本次构建")) {
-                statusRow("版本", "\(bundleInfo("CFBundleShortVersionString")) (\(bundleInfo("CFBundleVersion")))")
-                statusRow("Bundle ID", bundleInfo("CFBundleIdentifier"))
-                statusRow("最低系统", bundleInfo("MinimumOSVersion"))
-                statusRow("签名", "未签名 / 侧载")
-                statusRow("架构", "arm64")
-            }
-
-            Section(header: Text("显示表面")) {
-#if ENGINE_LINKED
-                QemuEngineHostView()
-                    .frame(height: 200)
-                    .listRowInsets(EdgeInsets())
-                Text("按屏幕刷新率轮询 qemu_ios_ui_frame()，BGRA → CGImage。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-#else
-                EngineHostView()
-                    .frame(height: 200)
-                    .listRowInsets(EdgeInsets())
-                Text("移植完成后，QEMU 的 DisplaySurface 将在此视图上呈现。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-#endif
-            }
-
-            Section(header: Text("当前进度")) {
-#if ENGINE_LINKED
-                Text("本 IPA 已链接 qemu-ios 引擎静态库，但尚未在真机上验证启动。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-                Text("固件需自行制备；QEMU 一个进程只能启动一次，且不启用 JIT。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-#else
-                Text("本 IPA 是「应用外壳 + 移植脚手架」，尚不包含可运行的 qemu-ios 模拟器。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-                Text("已完成：Tuist 工程、macOS arm64 多 workflow 流水线、Release 自动发布、引擎源码锁定、iOS 交叉编译脚本、Swift ABI 桥接。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-                Text("待完成：依赖 sysroot 全量编通、QEMU 交叉编译、真机验证。见 docs/PORTING.md。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-#endif
-            }
-        }
-        .navigationTitle("iOiEmulator")
-    }
-
-    private func statusRow(_ title: String, _ value: String, highlight: Bool = false) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text(value)
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundColor(highlight ? .orange : .secondary)
-        }
-    }
-
-    private func bundleInfo(_ key: String) -> String {
-        Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "—"
-    }
-}
-
-private struct BoardListView: View {
-    var body: some View {
-        List {
-            Section(header: Text("qemu-ios 的 8 块板子（目录数据）")) {
-                ForEach(BoardCatalog.all) { board in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(board.device).font(.headline)
-                        Text("\(board.machine) · \(board.boardId) · \(board.soc) · \(board.guestArch)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Text(board.firmware)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
-            Section {
-                Text("固件需由使用者自行从 Apple IPSW 制备；本仓库与 IPA 均不含任何 Apple 固件或解密组件。")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-            }
-        }
-        .navigationTitle("设备目录")
-    }
-}
-
-private struct GuideView: View {
-    var body: some View {
-        List {
-            Section(header: Text("安装未签名 IPA")) {
-                guideRow("TrollStore", "iOS 14.0–16.6.1 / 17.0 可用。IPA 已用 ldid 做 ad-hoc 伪签名，可直接导入安装。")
-                guideRow("AltStore / SideStore", "用自己的 Apple ID 证书重签后安装；免费证书 7 天有效期。")
-                guideRow("Sideloadly / 爱思助手", "用自己的开发证书重签后安装。")
-            }
-            Section(header: Text("JIT（可选）")) {
-                guideRow("StikDebug", "iOS 17.4–26.x，配合 get-task-allow + ptrace 打开动态代码签名；每次启动需重新挂载。")
-                guideRow("不启用 JIT", "引擎使用 TCI 解释器后端；项目实测约 3.3–5.2 倍减速，仍可用。")
-            }
-            Section(header: Text("注意")) {
-                guideRow("固件", "App 内不含 iOS 固件；IPSW 制备需在受控环境完成。")
-                guideRow("分发", "仅限自用侧载，不可上架 App Store（见 docs/PORTING.md）。")
-            }
-        }
-        .navigationTitle("侧载说明")
-    }
-
-    private func guideRow(_ title: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.subheadline).bold()
-            Text(detail).font(.footnote).foregroundColor(.secondary)
-        }
-        .padding(.vertical, 2)
     }
 }

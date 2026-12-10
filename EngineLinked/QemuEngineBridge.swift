@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 // =============================================================================
-// qemu-ios 的 iOS 宿主 ABI 绑定。
+// QEMU 的 iOS 宿主 ABI 绑定。
 //
 // 头文件：qemu-ios/contrib/ios-app/qemu-ios-ui.h（v0.0.13，52 个 qemu_ios_* 符号）
 // 用 @_silgen_name 直接声明 C 函数，避免引入 modulemap；
@@ -10,6 +10,10 @@ import UIKit
 //
 // 本文件仅在 engine/prebuilt/libqemu-arm.a 存在时由 Project.swift 纳入编译，
 // 因此未链接引擎的外壳 IPA 不会因缺少符号而链接失败。
+//
+// 目标从「模拟老 Apple 设备」改为「跑 Android 4.0.4」后，**宿主 ABI 保持不变**：
+// 这层契约只关心「启动 QEMU / 取帧 / 送输入」，与 guest 是 iOS 还是 Android 无关。
+// 变化的是 makeArguments() 生成的 QEMU 命令行与机器类型（goldfish）。
 // =============================================================================
 
 @_silgen_name("qemu_ios_main")
@@ -84,7 +88,9 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
         _status = .notLinked
     }
 
-    func start(machineOptions: String) throws {
+    // MARK: - 启动
+
+    func start(configuration: VMConfiguration) throws {
         lock.lock()
         if launched {
             lock.unlock()
@@ -94,16 +100,29 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
         _status = .loading
         lock.unlock()
 
+        // 镜像必须先就位，缺任何一个都不该把 QEMU 拉起来。
+        let kernel = try ImageStaging.kernelURL()
+        let ramdisk = try ImageStaging.ramdiskURL()
+        let system = try ImageStaging.systemURL()
+        let userdata = try ImageStaging.userdataURL()
+
+        let args = QemuEngineBridge.makeArguments(
+            configuration: configuration,
+            kernel: kernel.path,
+            ramdisk: ramdisk.path,
+            system: system.path,
+            userdata: userdata.path,
+            snapshot: pendingSnapshot
+        )
+
         // qemu_ios_main 会占用调用线程直到 VM 停止，必须放在后台线程。
         // App 主线程留给 UIKit / SwiftUI。
-        let args = QemuEngineBridge.makeArguments(machineOptions: machineOptions,
-                                                  snapshot: pendingSnapshot)
         DispatchQueue.global(qos: .userInitiated).async {
             let rc = c_qemu_ios_main(Int32(args.count), QemuEngineBridge.cArgv(args))
             DispatchQueue.main.async {
                 self.lock.lock()
                 self._status = rc == 0
-                    ? .running(machine: machineOptions.split(separator: ",").first.map(String.init) ?? machineOptions)
+                    ? .running(machine: QemuEngineBridge.machineName)
                     : .failed("qemu_ios_main rc=\(rc)")
                 self.lock.unlock()
             }
@@ -118,6 +137,8 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
         lock.lock(); _status = .notLinked; lock.unlock()
     }
 
+    // MARK: - 输入
+
     func sendTouch(x: Double, y: Double, phase: GuestTouchPhase) {
         let p: Int32
         switch phase {
@@ -128,10 +149,23 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
         c_qemu_ios_ui_touch(0, p, x, y)
     }
 
+    /// 悬浮窗的返回 / 桌面 / 多任务 / 电源 / 音量键。
+    ///
+    /// 宿主 ABI 目前只导出触摸与鼠标键（`qemu_ios_ui_touch` / `qemu_ios_ui_button`），
+    /// 没有按键注入通道。要真正按下 Android 的 `KEYCODE_BACK` 等，需要在引擎侧
+    /// 新增一个 `qemu_ios_ui_key(keycode, down)` 并接到 goldfish 的
+    /// `goldfish_events` 设备上。引擎未提供之前这里只记录，不做假动作。
+    func sendKey(_ key: GuestKey) {
+        NSLog("[iOiEmulator] sendKey %@ (android keycode %d) —— 引擎尚未提供按键注入 ABI",
+              String(describing: key), key.androidKeyCode)
+    }
+
     func restoreSnapshot(at path: String) throws {
         pendingSnapshot = path
         c_qemu_ios_snapshot_resume()
     }
+
+    // MARK: - 取帧
 
     /// 取最新一帧（紧密打包 BGRA）。返回 false 表示没有新帧。
     func latestFrame(lastSerial: UInt64) -> (pixels: UnsafeRawPointer, width: Int, height: Int, serial: UInt64)? {
@@ -145,23 +179,55 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
     var isReady: Bool { c_qemu_ios_ui_ready() }
     var isPaused: Bool { c_qemu_ios_ui_paused() }
 
-    // MARK: - 参数构造
+    // MARK: - 命令行
 
-    /// QEMU 命令行。固件由使用者通过固件 tab 导入/制备，仓库与 IPA 均不含固件。
+    /// 机器名。Android 4.0.4 的 SDK 镜像是给 goldfish 板子编译的。
+    static let machineName = "goldfish"
+
+    /// 内核命令行。ICS 的 `init` 靠 `androidboot.hardware` 找到
+    /// `/system/etc/init.goldfish.rc`，`qemu=1` 让 HAL 走模拟器分支。
+    static func kernelCommandLine(configuration: VMConfiguration) -> String {
+        [
+            "console=ttyS0",
+            "androidboot.hardware=goldfish",
+            "androidboot.console=ttyS0",
+            "androidboot.serialno=iOiEmulator",
+            "qemu=1",
+            "qemu.gles=0",
+            "androidboot.force_normal_boot=1"
+        ].joined(separator: " ")
+    }
+
+    /// 构造 QEMU 命令行。
     ///
-    /// 引擎的 iPod-Touch-1G / iPhone-2G（n45/m68）机器硬性要求机器选项
-    /// bootrom= / iboot= / nand= / nand-overlay=（见 hw/arm/ipod_touch_1g.c 的
-    /// n45_stage: "the bootrom= machine option is required"）——它们跟在
-    /// `-M` 的机器名后面，而不是 -drive。
-    ///   -m 128 与引擎 N45_RAM_SIZE(0x08000000) 一致；-display none：显示走
-    ///   qemu_ios_ui_frame() 轮询而非 QEMU 显示后端。
-    static func makeArguments(machineOptions: String, snapshot: String?) -> [String] {
-        var a = ["iOiEmulator",
-                 "-M", machineOptions,
-                 "-display", "none",
-                 "-m", "128",
-                 "-snapshot",
-                 "-rtc", "base=localtime"]
+    /// 与原来给 iPod/iPhone 用的版本相比：
+    ///   - `-M` 从 `iPod-Touch-1G,bootrom=…` 换成 `goldfish`；
+    ///   - 不再用机器选项传 NAND，改用 `-kernel` / `-initrd` / `-drive`；
+    ///   - `-m` / `-smp` 来自设置页；
+    ///   - 去掉 `-snapshot`：/data 需要持久化，否则每次重启都回到初始状态。
+    static func makeArguments(
+        configuration: VMConfiguration,
+        kernel: String,
+        ramdisk: String,
+        system: String,
+        userdata: String,
+        snapshot: String?
+    ) -> [String] {
+        var a: [String] = [
+            "iOiEmulator",
+            "-M", machineName,
+            "-kernel", kernel,
+            "-initrd", ramdisk,
+            "-append", kernelCommandLine(configuration: configuration),
+            // system 只读挂载；userdata 可写，Android 起来后会写 /data
+            "-drive", "if=none,id=system,file=\(system),readonly=on,format=raw",
+            "-drive", "if=none,id=userdata,file=\(userdata),format=raw",
+            "-m", "\(configuration.ramMB)",
+            "-smp", "\(configuration.cores)",
+            // 显示走 qemu_ios_ui_frame() 轮询，不用 QEMU 自带显示后端
+            "-display", "none",
+            "-rtc", "base=localtime"
+        ]
         if let snapshot = snapshot {
             a += ["-incoming", "file:\(snapshot)"]
         }

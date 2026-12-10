@@ -67,7 +67,7 @@ echo "== 生成校验值与构建信息 =="
 XCODE_VER="$(xcodebuild -version 2>/dev/null | head -n 1 || echo 'unknown')"
 SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo 'unknown')"
 cat > "$IPA_DIR/build-info.txt" <<EOF
-iOiEmulator unsigned IPA build info
+iOi模拟机 unsigned IPA build info
 -----------------------------------
 ipa            : $IPA_NAME
 commit         : ${GITHUB_SHA:-local}
@@ -76,11 +76,15 @@ branch         : ${GITHUB_REF_NAME:-local}
 run_number     : ${GITHUB_RUN_NUMBER:-local}
 app_name       : $APP_NAME
 bundle_id      : com.daren866.iOiEmulator
+display_name   : iOi模拟机
 arch           : arm64
 min_os         : 15.0
 signing        : none (ad-hoc ldid signature may be present)
 xcode          : $XCODE_VER
 iphoneos_sdk   : $SDK_VER
+guest_os       : Android 4.0.4 (API 15, goldfish arm)
+android_image  : ${ANDROID_IMAGE_EMBEDDED:-false} (kernel/ramdisk/system + userdata.gz in bundle)
+android_image_kb: ${ANDROID_IMAGE_SIZE_KB:-0}
 engine_linked  : ${ENGINE_LINKED:-false} (libqemu-arm.a linked when true)
 built_at       : $(date -u '+%Y-%m-%dT%H:%M:%SZ')
 EOF

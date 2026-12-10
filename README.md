@@ -1,78 +1,168 @@
-# iOiEmulator
+# iOi模拟机 (iOiEmulator)
 
-把 [qemu-ios / LightTouch](https://github.com/blake-lucas/LightTouch) 引擎移植进 **iOS arm64 App** 的自用侧载项目。
+在 **iOS 15+ arm64** 上跑 **Android 4.0.4（Ice Cream Sandwich, API 15）** 的自用侧载项目。
 
-- **自动打包**：任意分支有新提交 → GitHub Actions 在 `macos-15`（Apple Silicon）上产出未签名 arm64 IPA → 自动发布到 [Releases](https://github.com/daren866/iOiEmulator/releases)
-- **引擎移植**：拆成多个 macOS workflow（源码 → 依赖 → QEMU → IPA），可单独触发，也可一键串跑
-- **无签名**：`CODE_SIGNING_ALLOWED=NO`，打包时用 `ldid -S` 做 ad-hoc 伪签名供 TrollStore
-- **不含固件**：仓库、CI、IPA 均不含任何 Apple IPSW / NAND 镜像 / 解密组件
+- **界面已完成**：设置页 → 启动页 → 安卓画面 + 悬浮控制窗，按设计稿实现
+- **镜像已内嵌**：Android 4.0.4 的 kernel / ramdisk / system / userdata 打进 IPA（约 557 MB）
+- **引擎未跑通**：QEMU 交叉编译到 iOS 这一步还没做完，见 [「还剩什么」](#还剩什么)
+- **自动打包**：任意分支有新提交 → GitHub Actions 在 `macos-15` 产出未签名 arm64 IPA → 发布到 Releases
 
-> ⚠️ **当前 IPA 默认是「应用外壳 + 移植脚手架」**。引擎编译流水线已搭好并在 CI 上真实执行，但 QEMU 能否完整编通、以及真机能否启动 guest，仍需按 `docs/PORTING.md` 验证。我没有拿 Hello World 冒充可运行的模拟器。
+> ⚠️ 现状要说清楚：**这个 IPA 能装、能看完整界面，但点「开始」进不了安卓系统。**
+> 界面、镜像内嵌、打包流水线都是真的且可复现；模拟引擎是假的（未编入）。
+> 我没有拿一个黑屏 App 冒充能跑的模拟器。
 
-## 这两个源码包是什么
+---
 
-`engine/SOURCES.json` 锁定 LightTouch v0.0.13 的两个 tarball（SHA256 已与 Release 页核对）：
+## 界面
 
-| | `qemu-ios-v0.0.13-source.tar.gz` | `LightTouch-v0.0.13-source.tar.gz` |
+三段式单向流程，不是 TabView。
+
+| 页面 | 内容 |
+| --- | --- |
+| **设置页** | 白底，大标题「iOi模拟机」；浅灰圆角卡片里五项参数：Android版本 4.0 / RAM（胶囊输入，默认 512 MB）/ 核心（默认 2）/ Disk大小（默认 4 GB）/ 渲染方式（CPU渲染 ▾）；底部绿色「开始」 |
+| **启动页** | 灰底，左上「准备中」、右上计时；半透明白卡片列出 系统镜像 / Linux内核 / 存储 / 开始 四行；下方「开机时将自动进入」 |
+| **安卓画面** | 三层叠放：① 安卓实时画面 ② 半透明黑遮罩 ③ 悬浮控制窗 |
+
+悬浮控制窗（对应设计稿第三、四张）：
+
+- **展开前**：右缘一颗半透明白色圆球「G」，左侧一个小三角提示可点
+- **展开后**：圆球左移，右侧展开两列圆角面板 —— 左列「返回 ◀ / 桌面 ● / 多任务 ■」，右列「电源 / 音量+ / 音量−」
+- 面板底色是 **白色 50% 透明**，叠在纯黑画面上呈灰色；直接写死灰色的话，叠在亮色画面上会偏白
+
+---
+
+## 为什么不是 Kernarium 那套
+
+[Kernarium](https://github.com/imxieyi/Kernarium) 的思路是 **User-mode Linux**：内核编成原生 arm64 直接跑，只模拟用户态指令（iSH 风格解释器）。确实比全系统模拟快得多。
+
+但它和本项目的两个硬约束冲突：
+
+| 约束 | Kernarium 实际要求 | 冲突点 |
 | --- | --- | --- |
-| 角色 | 模拟引擎（QEMU 8.2.0 分支） | App 外壳 / 前端 |
-| 内容 | 8 块老 Apple 板子的设备模型、host GL bridge、guest agent | IPSW 制备、UI、Legacy Store、usbmux |
-| 许可 | GPL-2.0 | GPL-2.0-or-later |
+| **iOS 版本** | `IPHONEOS_DEPLOYMENT_TARGET = 26.0` | 要求 iOS 15，差 11 个大版本 |
+| **Android 版本** | 自建 Android **17 (LineageOS 24)** + 4 KiB mainline 6.18 内核 | 要的是 Android **4.0.4** |
 
-模拟的是 **2007–2011 年的经典设备**（初代 iPhone、iPod touch 1G–4G、iPhone 3GS/4、初代 iPad），跑 Apple 原厂固件 iPhone OS 1 – iOS 7。guest 是 32 位 ARM，host 是 arm64，用 QEMU TCG 动态翻译，**无硬件虚拟化**。
+更根本的是：**Android 4.0.4 跑不上现代 UML 内核。** ICS 的 bionic、init、Dalvik 和 SurfaceFlinger 都依赖 2.6.x 时代的内核 ABI（ashmem/binder 的老接口、goldfish 图形 HAL、老 linker 行为），Kernarium 那条 6.18 主线内核配 Android 配置是给现代 Android 准备的，ICS 的用户态起不来。
 
-关键发现：v0.0.13 源码包**已自带 iOS 宿主嵌入层** —— `contrib/ios-app/qemu-ios-ui.h`（52 个 `qemu_ios_*` ABI）、`qemu-ios-entry.c`（App 在后台 pthread 调 `qemu_ios_main`）、`hw/arm/gles-host-eagl.c`（EAGLContext + IOSurface），连 `configure` 都为 iPhone cross build 补了 `needs_exe_wrapper` 与 `objc_link_args`。缺的只是 iOS 交叉编译链和 App 链接，本项目补的就是这两块。详见 [`docs/PORTING.md`](docs/PORTING.md)。
+所以「Kernarium 思路」在 iOS 15 + Android 4.0.4 这个组合下走不通。**能同时满足这两个约束的只有全系统 QEMU**：
 
-## 多个 workflow
+- QEMU 的 TCG 动态翻译不依赖任何 iOS 26 API，iOS 15 上能跑
+- Android SDK 官方就有 4.0.4 的 ARM 镜像，不用自己造
+- 代价是纯软件模拟，比 UML 慢一到两个数量级
+
+这是取舍，不是偏好。如果哪天把目标放宽到 iOS 26 + 现代 Android，UML 才是更优解。
+
+---
+
+## 引擎源码
+
+`engine/SOURCES.json` 锁定的是 **AOSP 的 QEMU 分支**：
+
+| 项 | 值 |
+| --- | --- |
+| 仓库 | `platform/external/qemu`（android.googlesource.com） |
+| 标签 | `android-4.0.4_r2.1` |
+| commit | `7c36dab6d61ab61b2a2f8034938fc686c68d4960` |
+| 许可 | GPL-2.0 |
+| 基线 | QEMU 0.13/1.0 时代，构建入口 `android-configure.sh` |
+
+选它的唯一理由：**只有这个分支带 goldfish 设备模型**（`hw/goldfish_*.c` 共 19 个：pipe / events / audio / battery / nand / fb / camera…），而 SDK 的 4.0.4 镜像就是给 goldfish 板子编译的。上游 `qemu/qemu` 没有 goldfish 机器，跑不了。
+
+> 锁定锚点是 **git commit 而不是 tarball 哈希**。`android.googlesource.com` 的 `+archive/<ref>.tar.gz` 是服务端动态打包，同一 ref 两次下载字节数都不同（实测 4033978 / 4033332），文件哈希根本不可复现。
+
+---
+
+## 内嵌镜像
+
+`scripts/fetch-android-image.sh` 从 `system-images;android-15;default;armeabi-v7a` 取出四个启动件：
+
+| 文件 | 大小 | 说明 |
+| --- | --- | --- |
+| `android404_kernel` | 2.3 MB | goldfish zImage（Linux 2.6.39） |
+| `android404_ramdisk` | 162 KB | ramdisk.img |
+| `android404_system` | 550 MB | ext4 只读根分区 |
+| `android404_userdata.gz` | 4.3 MB | userdata.img 的 gzip（2 GiB 空 ext4，首启解压到沙盒） |
+| **合计** | **约 557 MB** | 全部打进 `.app` |
+
+`userdata` 必须压：SDK 里那个是 2 GiB 的空 ext4，原样塞进 IPA 会让 `.app` 变成 2.5 GB；压完只有 4.3 MB，首启用 zlib 的 `gzFile` 流式解压一次。
+
+镜像**不入 git**（单文件远超 GitHub 100 MB 限制，且属 Google 分发的 SDK 镜像），CI 在打包前现拉现用。想省流量可以指向本机已装的 SDK：
+
+```bash
+just fetch-image-local ~/Library/Android/sdk/system-images/android-15/default/armeabi-v7a
+```
+
+---
+
+## Actions
 
 | 文件 | 触发 | 职责 |
 | --- | --- | --- |
-| `build-unsigned-ipa.yml` | `push` / 手动 / 被调用 | **每次提交自动打包** IPA 并发布 Releases |
-| `engine-source.yml` | 手动 / 被调用 | ① 源码 SHA256 校验 + iOS 能力清单 |
-| `engine-sysroot.yml` | 手动 / 被调用 | ② iOS arm64 静态依赖交叉编译 |
-| `engine-build.yml` | 手动 / 被调用 | ③ QEMU `configure` → `libqemu-arm.a` |
-| `firmware-kit.yml` | 手动 / 被调用 | ⑤ firmwarekit（Rust，IPSW→设备制备）→ `libltfw.a` |
-| `engine-pipeline.yml` | 手动 | 一键 ①→②→③→⑤→④ |
+| `build-unsigned-ipa.yml` | `push` / 手动 / 被调用 | **主链路**：拉镜像 → Tuist → archive → IPA → 发 Release |
+| `engine-source.yml` | 手动 / 被调用 | 浅克隆引擎源码，校验 commit，列出 goldfish 设备 |
+| `engine-pipeline.yml` | 手动 | 源码校验 → 打包，一键串跑 |
 
-全部显式 `runs-on: macos-15`。`push` 只跑约 1 分钟的打包，不触发耗时的 QEMU 编译；引擎成功后产物发到 `engine-latest` Release，之后每次自动打包都会尝试下载并条件链接。完整说明见 [`docs/CI.md`](docs/CI.md)。
+全部显式 `runs-on: macos-15`。`push` 只跑打包（含镜像拉取，约 15–25 分钟），不触发引擎编译。
 
-**手动跑引擎流水线**：Actions → `引擎 ⋯ 全链编排` → Run workflow。默认 `configure_only=true`（几分钟给诊断结果）；关掉才执行完整 `ninja` 编译与静态库归档。
+**没有「编译 QEMU」的 job**：目标引擎从 qemu-ios（meson/ninja + 自带 `contrib/ios-app` 宿主层）换成了 AOSP QEMU 0.13 分支（`android-configure.sh` + make，**没有** iOS 宿主层）。原来那套流水线对这个源码树不适用，需要按新构建系统重写，还要先补一个 iOS 宿主嵌入层。与其放一个必然失败的 job，不如显式留空 —— 见 [docs/PORTING.md](docs/PORTING.md)。
+
+---
 
 ## 侧载
 
-Releases 里的 `iOiEmulator_unsigned_arm64_*.ipa`：
+Releases 里的 `iOiEmulator_android404_arm64_*.ipa`：
 
 - **TrollStore**：iOS 14.0–16.6.1 / 17.0 可直接导入（`ldid -S` 已伪签名）
 - **AltStore / SideStore / Sideloadly**：用自己的证书重签后安装（免费证书 7 天）
-- **JIT（可选）**：StikDebug 可在 iOS 17.4–26.x 重挂 JIT；不启用则走 TCI 解释器，上游实测约 3.3–5.2× 减速
+- **JIT**：不启用则走 TCI 解释器，引擎跑通后预计约 3–5 倍减速
 
-固件在 App 内完成：`固件` tab 从内置目录清单（仅 URL/SHA1 元数据）下载或从文件 App 导入你自备的 IPSW，进程内 firmwarekit（LightTouch 的 Rust 制备器，交叉编译为 `libltfw.a`）解密 IPSW 并产出设备目录；另需按机型导入对应 SecureROM（bootrom）镜像。本仓库、CI 与 IPA 均不含任何 Apple 固件、IPSW 或解密后的固件内容。
+装好后按 Home 键、选「iOi模拟机」即可。
+
+---
 
 ## 本地构建（需 macOS + Xcode）
 
 ```bash
-brew install meson ninja pkg-config autoconf automake libtool gettext bison jq
-just fetch-engine       # 或 bash scripts/fetch-engine.sh
-just engine             # 本地串起 ①→②→③，产出 engine/prebuilt/libqemu-arm.a
-just ipa                # Tuist 会自动条件链接引擎并打包
+brew install tuist ldid
+just fetch-image        # 拉 Android 4.0.4 镜像（约 557 MB）
+just ipa                # Tuist 生成工程 → archive → IPA
 ```
 
-`scripts/build-engine-ios.sh` 是等价的一键入口。CI 与本地共用 `scripts/` 下同一批脚本。
+`just` 里还有 `fetch-image-force`（强制重拉）、`fetch-engine`（校验引擎源码）。
+
+---
+
+## 还剩什么
+
+界面和打包链是完整的，缺的是引擎。按依赖顺序：
+
+1. **iOS 宿主嵌入层** —— AOSP QEMU 0.13 分支没有 iOS 支持。需要补：EAGL 显示后端（把 goldfish fb 画到 `CAEAGLLayer`/`IOSurface`）、触摸与按键注入（接 `goldfish_events`）、主循环改造（`vl-android.c` 依赖 POSIX 线程与 `pthread_kill`，iOS 要绕开）
+2. **交叉编译** —— 用 `android-configure.sh` 配出 arm64-apple-ios 目标，把 glib/pixman 等依赖先编成 iOS 静态库（`scripts/build-ios-deps.sh` 仍是可用的起点）
+3. **按键注入 ABI** —— 悬浮窗的返回/桌面/多任务/电源/音量键已经接到 `GuestKey`，但引擎侧还没有 `qemu_ios_ui_key(keycode, down)` 通道，目前只记录日志
+4. **性能验证** —— TCG 纯软件模拟 ICS，需要实测帧率与可用性
+
+细节见 [docs/PORTING.md](docs/PORTING.md)。
+
+---
 
 ## 边界
 
-- **不可上架 App Store**：2.5.2（下载/执行改变功能的代码）、4.7（模拟 iOS 本身不属复古游戏主机）、Apple 固件版权、GPLv2 与 App Store DRM 冲突（2011 年 VLC 下架）。仅限自用侧载 / 越狱 / 企业签名。
-- **GPL-2.0 传染性**：链接 qemu-ios 后整体须开源，见 [`NOTICE.md`](NOTICE.md)。
-- **真机验证未做**：JIT 权限、固件制备、helper 单进程化、音频/多点触控都还需人工推进，见 [`docs/PORTING.md`](docs/PORTING.md)。
+- **不可上架 App Store**：2.5.2（下载/执行改变功能的代码）、4.7（模拟 Android 不属复古游戏主机）、GPLv2 与 App Store DRM 冲突。仅限自用侧载 / 越狱 / 企业签名
+- **GPL-2.0 传染性**：链接 QEMU 后整体须开源，见 [NOTICE.md](NOTICE.md)
+- **镜像版权**：Android 系统镜像来自 Google 分发的 SDK，随 IPA 分发仅限自用
 
 ## 目录
 
 ```
-.github/workflows/   5 个 macOS workflow
-iOiEmulator/         SwiftUI 外壳
-EngineLinked/        条件编译的 qemu_ios_* 桥接（仅链接引擎时纳入）
-engine/SOURCES.json  源码包锁定清单
-scripts/             源码/依赖/configure/归档/链接/打包脚本（CI 与本地共用）
+.github/workflows/   3 个 macOS workflow
+iOiEmulator/
+  Views/             SettingsView / BootView / EmulatorView / FloatingControlsView
+  Model/             VMConfiguration / AndroidImage / ImageStaging
+  Engine/            EmulatorEngine 抽象 + 占位实现
+  AndroidImage/      内嵌镜像落地目录（.gitkeep 占位，内容不入库）
+EngineLinked/        条件编译的宿主 ABI 桥接（仅链接引擎时纳入）
+engine/SOURCES.json  引擎源码锁定清单
+scripts/             镜像/源码/链接/打包脚本（CI 与本地共用）
+docs/PORTING.md      移植状态与剩余工作
 docs/CI.md           流水线与排查
-docs/PORTING.md      移植状态、已知卡点、六步路线
 ```

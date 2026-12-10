@@ -1,26 +1,36 @@
 # engine/
 
-本目录存放**引擎源码的锁定清单**，不直接存放源码（体积 55 MB +，且属 GPL）。
+本目录存放**引擎源码的锁定清单**，不直接存放源码（21 MB 工作树，且属 GPL）。
 
-- `SOURCES.json` — 两个 tarball 的仓库、tag、commit、字节数、SHA256、许可证。
-- `vendor/` — `scripts/fetch-engine.sh` 的下载目的地，已被 `.gitignore` 忽略。
-- `ios-build/` — `scripts/build-engine-ios.sh` 生成的交叉编译配置，同样被忽略。
+- `SOURCES.json` — 引擎仓库、tag、commit、许可、构建入口。
+- `vendor/` — `scripts/fetch-engine.sh` 的落地目录，已被 `.gitignore` 忽略。
+
+## 目标引擎
+
+**AOSP 的 QEMU 分支**：`platform/external/qemu` @ `android-4.0.4_r2.1`
+commit `7c36dab6d61ab61b2a2f8034938fc686c68d4960`
+
+选它的唯一理由：只有它带 **goldfish** 设备模型，而 Android SDK 的 4.0.4 ARM 镜像就是给 goldfish 板子编译的。上游 `qemu/qemu` 没有 goldfish 机器，跑不了。
+
+## 拉取
 
 ```bash
-# 从 GitHub（可走加速代理）拉取并校验
-GH_PROXY=https://v4.gh-proxy.org/ bash scripts/fetch-engine.sh
-
-# 解包
-cd engine/vendor
-tar xzf qemu-ios-v0.0.13-source.tar.gz
-tar xzf LightTouch-v0.0.13-source.tar.gz
+bash scripts/fetch-engine.sh          # 浅克隆 + 校验 commit + 删 .git + 写 .commit 戳
 ```
 
-解包后的目录：
+解包后的目录 `vendor/qemu-android-4.0.4_r2.1/`：
 
-- `qemu-ios-lighttouch-v0.0.13/` — QEMU fork，含 `hw/arm/` 设备模型、
-  `contrib/portable/` 打包脚本、`docs/research/ipod-touch-2g-on-iphone.md` 可行性研究。
-- `LightTouch-v0.0.13/` — App 外壳，`Android/ Linux/ Windows/ macOS/ Portable/`
-  以及 `docs/BUILD-PLAN.md`。
+- `hw/goldfish_*.c` — 19 个 goldfish 设备模型（pipe / events / audio / battery / nand / fb / camera…）
+- `target-arm/` — ARM 指令翻译
+- `vl-android.c` — Android 专用的 QEMU 主循环
+- `android-configure.sh` — **构建入口，不是上游的 `configure`**
 
-**不要把 Apple 固件、解密组件或制备好的 `.itbase` 放进本目录或提交到 git。**
+## 两个坑
+
+1. **不要用 tarball 哈希锁定**。`android.googlesource.com` 的 `+archive/<ref>.tar.gz` 是服务端动态打包，同一 ref 两次下载字节数都不同（实测 4033978 / 4033332）。只有 git commit 是可复现的锚点。
+2. **没有 iOS 宿主层**。这个分支是 POSIX/Linux 假设的，显示、输入、主循环都要自己补 —— 见 [docs/PORTING.md](../docs/PORTING.md)。
+
+## 边界
+
+不要把 Android 系统镜像、或任何编好的 `.a` 放进本目录或提交到 git。
+镜像由 `scripts/fetch-android-image.sh` 在打包前现拉。

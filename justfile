@@ -3,8 +3,8 @@ set shell := ["bash", "-eo", "pipefail", "-c"]
 
 project_name := "iOiEmulator"
 default_scheme := "iOiEmulator"
-simulator_device := "iPhone 17 Pro"
-simulator_os := "26.2"
+simulator_device := "iPhone 16 Pro"
+simulator_os := "18.2"
 
 alias b := build
 alias t := test
@@ -55,16 +55,32 @@ package:
 [group('packaging')]
 ipa: (archive-unsigned) (package)
 
-# 校验下载引擎源码
+# ---------------------------------------------------------------- 镜像
+# 拉 Android 4.0.4 镜像到 iOiEmulator/AndroidImage/（约 557 MB）
+[group('image')]
+fetch-image:
+    bash scripts/fetch-android-image.sh
+
+# 强制重拉（忽略已有文件）
+[group('image')]
+fetch-image-force:
+    FORCE_IMAGE_FETCH=1 bash scripts/fetch-android-image.sh
+
+# 用本机已装的 Android SDK 镜像，免下载
+[group('image')]
+fetch-image-local dir:
+    ANDROID_SYSTEM_IMAGE_DIR={{ dir }} bash scripts/fetch-android-image.sh
+
+# ---------------------------------------------------------------- 引擎
+# 校验 / 拉取引擎源码（AOSP QEMU @ android-4.0.4_r2.1）
 [group('engine')]
 fetch-engine:
     bash scripts/fetch-engine.sh
 
-# 全链：源码校验 → iOS 依赖 sysroot → QEMU configure → libqemu-arm.a
+# 带镜像的完整本地打包
 [group('engine')]
-engine:
-    bash scripts/build-engine-ios.sh
+ipa-with-image: (fetch-image) (generate) (package)
 
-# 兼容旧名字
-[group('engine')]
-engine-config: (engine)
+# 注意：引擎交叉编译（android-configure.sh → libqemu-arm.a）尚未重写，
+# 见 docs/PORTING.md。没有 libqemu-arm.a 时 Project.swift 自动退化成
+# 「界面外壳 + 内嵌镜像」的构建，IPA 照常产出。

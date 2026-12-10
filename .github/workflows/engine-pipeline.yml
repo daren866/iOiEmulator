@@ -1,66 +1,39 @@
-name: "引擎 ⋯ 全链编排 (macOS arm64)"
+name: "引擎 ⋯ 源码校验 → 打包 (macOS arm64)"
 
-# 一键串起 ① 源码 → ② 依赖 → ③ QEMU → ④ IPA。
-# 三个被调用的 reusable workflow 与本次 run 共享 artifact 命名空间，
-# 因此不需要手动传 run-id；每一步都可以单独在 Actions 页面手动触发调试。
+# 手动编排：先校验引擎源码（AOSP QEMU @ android-4.0.4_r2.1），再打 IPA。
 #
-# 注意：push 不会触发本流水线（QEMU 编译动辄数十分钟），
-# 每次提交自动打包由 build-unsigned-ipa.yml 独立负责。
+# 为什么这里没有「编译 QEMU」这一步：
+#   目标引擎从 qemu-ios（meson/ninja，自带 contrib/ios-app 宿主层）换成了
+#   AOSP 的 QEMU 0.13 分支（android-configure.sh + make，没有 iOS 宿主层）。
+#   原来那套交叉编译流水线对这个源码树不适用，需要按 android-configure.sh
+#   重写，并且要先补一个 iOS 宿主嵌入层（EAGL 显示 + 输入 + 帧轮询）。
+#   这部分**尚未完成**，见 docs/PORTING.md。
+#
+#   与其放一个必然失败的编译 job 在 CI 里，不如显式留空 —— 打包链路本身
+#   （镜像内嵌 + IPA 产出）是完整可用的，不依赖引擎是否编通。
+#
+# push 不会触发本流水线；每次提交自动打包由 build-unsigned-ipa.yml 独立负责。
 on:
   workflow_dispatch:
     inputs:
-      configure_only:
-        description: "引擎阶段只做 configure（快速诊断）"
+      skip_image:
+        description: "跳过镜像拉取（只出界面外壳）"
         type: boolean
         required: false
-        default: true
-      build_ipa:
-        description: "引擎阶段结束后重新打包 IPA"
-        type: boolean
-        required: false
-        default: true
-      packages:
-        description: "依赖集合"
-        type: string
-        required: false
-        default: "libffi,pcre2,glib,pixman,proxy-libintl,libgpg-error,libgcrypt"
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   source:
-    name: ① 源码
+    name: ① 引擎源码校验
     uses: ./.github/workflows/engine-source.yml
 
-  sysroot:
-    name: ② 依赖
-    needs: source
-    uses: ./.github/workflows/engine-sysroot.yml
-    with:
-      packages: ${{ inputs.packages }}
-    secrets: inherit
-
-  qemu:
-    name: ③ QEMU
-    needs: [source, sysroot]
-    uses: ./.github/workflows/engine-build.yml
-    with:
-      configure_only: ${{ inputs.configure_only }}
-    secrets: inherit
-
-  firmware-kit:
-    name: ⑤ 固件制备库
-    needs: source
-    uses: ./.github/workflows/firmware-kit.yml
-    secrets: inherit
-
   ipa:
-    name: ④ IPA
-    needs: [qemu, firmware-kit]
-    if: ${{ inputs.build_ipa }}
+    name: ② IPA（内嵌 Android 4.0.4 镜像）
+    needs: source
     uses: ./.github/workflows/build-unsigned-ipa.yml
     with:
-      engine_artifact: qemu-engine
-      firmware_artifact: firmware-kit
+      skip_image: ${{ inputs.skip_image }}
     secrets: inherit
