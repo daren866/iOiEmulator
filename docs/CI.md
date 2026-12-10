@@ -1,12 +1,26 @@
 # CI 流水线
 
-三个 workflow，全部 `runs-on: macos-15`（Apple Silicon）。
+四个 workflow，前三个 `runs-on: macos-15`（Apple Silicon），汇总 job 用 `ubuntu-latest`。
 
 | 文件 | 触发 | 职责 | 产物 |
 | --- | --- | --- | --- |
 | [`build-unsigned-ipa.yml`](../.github/workflows/build-unsigned-ipa.yml) | `push` / `workflow_dispatch` / `workflow_call` | **主链路**：拉镜像 → Tuist → archive → IPA → 发 Release | `.ipa` + `SHA256SUMS` + `build-info.txt` |
 | [`engine-source.yml`](../.github/workflows/engine-source.yml) | `workflow_call` / `workflow_dispatch` | 浅克隆引擎源码、校验 commit、列 goldfish 设备 | `engine-source` artifact |
+| [`engine-ios-verify.yml`](../.github/workflows/engine-ios-verify.yml) | `workflow_dispatch` / `workflow_call` | **iOS 工具链实测**：① 宿主 ABI 编成 arm64 iphoneos 库 ② iOS 依赖库交叉编译 ③ SDK 兼容性探测 | 静态库 + 依赖/探测报告 |
 | [`engine-pipeline.yml`](../.github/workflows/engine-pipeline.yml) | `workflow_dispatch` | ① 源码校验 → ② 打包，一键串跑 | 同主链路 |
+
+### 为什么单独有 iOS 工具链验证
+
+本地开发机是 Linux，没有 Xcode。引擎层里凡是要 Apple 工具链才能验证的步骤，此前都只是「按源码推断」。
+`engine-ios-verify.yml` 把它们搬到真实 `macos-15` runner 上跑，把推断变成实测。三个 job 分层：
+
+- **① 宿主 ABI（必过）**：`build-engine.sh --self-test` + `--ios`，把 `engine/host/` 编成 arm64 iphoneos 静态库，用 `lipo`/`nm` 核验架构与 ABI 符号。
+- **② iOS 依赖库（尽力）**：`build-ios-deps.sh` 交叉编译 glib/pixman/libffi 等，逐包记录成败（`sysroot-report.sh` 写 Step Summary）。脚本早已写好，这里第一次在 macOS 上实测。
+- **③ SDK 探测（诊断）**：`probe-ios-sdk.sh` 编译期探测 `O_DIRECT`/`epoll`/`eventfd`/`MAP_JIT` 等头文件与符号，产出「iOS 那一跳还差什么」的事实清单。
+
+> **结论边界**：这个 workflow 不产出 `libqemu-arm.a`，也不声称 App 引擎已跑通。
+> 它只验证「宿主 ABI 能编成 arm64 iphoneos 库」和「依赖库能否交叉编译」，
+> QEMU 核心的 iOS 链接仍是未完成项，见 [PORTING.md](../docs/PORTING.md)。
 
 ## 主链路做了什么
 
@@ -41,6 +55,8 @@ scripts/package-ipa.sh              ← ldid 伪签名 + zip + SHA256
 - **只打包**：Actions → `Build Unsigned IPA` → Run workflow
   - `skip_image=true` 可跳过镜像，出一个几十 MB 的纯界面外壳（调试界面很快）
 - **校验引擎源码**：Actions → `引擎 ① 源码校验` → Run workflow
+- **iOS 工具链验证**：Actions → `引擎 ② iOS 工具链验证` → Run workflow
+  - `build_deps=false` 可只跑宿主 ABI + SDK 探测（快，几分钟），跳过较慢的依赖库编译
 - **全链**：Actions → `引擎 ⋯ 源码校验 → 打包` → Run workflow
 
 ## 排查

@@ -1,0 +1,210 @@
+name: "引擎 ② iOS 工具链验证 (macOS arm64)"
+
+# 为什么需要这个 workflow：
+#   本地开发机是 Linux，没有 Xcode / iphoneos SDK。引擎层里凡是需要 Apple
+#   工具链才能验证的步骤，此前从未在真实 macOS 上跑过 —— 都是「按源码推断」。
+#   这个 workflow 把它们搬到 GitHub Actions 的 macos-15（Apple Silicon）runner
+#   上真正执行，把「推断」变成「实测」，并把失败项如实暴露出来。
+#
+# 分三层，诚实标注每一层的结论边界：
+#   ① 必过：宿主 ABI 层 self-test + 用 Xcode 编成 arm64 iphoneos 静态库（.a 架构核验）
+#   ② 尽力：iOS 依赖库（glib/pixman/...）交叉编译 —— 脚本早已写好，但没在 macOS 跑过；
+#           逐包记录成败，任何单包失败不掩盖其它包的结果（continue-on-error）
+#   ③ 诊断：iphoneos SDK 的 POSIX/Linux 假设探测，产出「iOS 那一跳还差什么」的事实清单
+#
+# 注意：本 workflow 不产出 libqemu-arm.a，也不声称 App 引擎已跑通。
+#       QEMU 核心的 iOS arm64 链接仍是未完成项，见 docs/PORTING.md。
+# 不设 push 触发：依赖库编译耗时较长，仅手动 / 被编排调用时运行。
+on:
+  workflow_dispatch:
+    inputs:
+      build_deps:
+        description: "② 编译 iOS 依赖库（较慢，约 10-30 分钟）"
+        type: boolean
+        required: false
+        default: true
+  workflow_call:
+    inputs:
+      build_deps:
+        description: "是否编译 iOS 依赖库"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  WORK: ${{ github.workspace }}/.engine-work
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # ① 必过：工具链 + 宿主 ABI 层（self-test + arm64 iphoneos 静态库）
+  # ---------------------------------------------------------------------------
+  host-abi:
+    name: ① 宿主 ABI（Xcode 编 arm64 iphoneos 库）
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      lib_arch: ${{ steps.verify.outputs.arch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 强制刷新工作树到目标提交
+        run: |
+          git fetch --force origin "${{ github.sha }}"
+          git reset --hard "${{ github.sha }}"
+          git clean -fdxq
+
+      - name: 显示 macOS arm64 + Xcode 工具链
+        run: |
+          sw_vers
+          echo "arch      : $(uname -m)"
+          xcodebuild -version
+          echo "clang     : $(xcrun --sdk iphoneos --find clang)"
+          echo "iphoneos  : $(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "sdk path  : $(xcrun --sdk iphoneos --show-sdk-path)"
+
+      - name: 宿主 ABI self-test（macOS clang，跨平台逻辑验证）
+        run: bash scripts/build-engine.sh --self-test
+
+      - name: 宿主 ABI 编成 arm64 iphoneos 静态库
+        run: bash scripts/build-engine.sh --ios
+
+      - name: 核验静态库架构与符号
+        id: verify
+        run: |
+          LIB=engine/prebuilt/libqemu_ios_host.a
+          test -f "$LIB" || { echo "::error::$LIB 未产出"; exit 1; }
+          echo "== lipo =="
+          lipo -info "$LIB"
+          ARCH="$(lipo -archs "$LIB" | tr ' ' '\n' | grep -x arm64 | head -n1)"
+          [ "$ARCH" = "arm64" ] || { echo "::error::静态库不含 arm64 slice"; exit 1; }
+          echo "arch=$ARCH" >> "$GITHUB_OUTPUT"
+          echo "== 关键 ABI 符号 =="
+          nm -gU "$LIB" | grep -E 'qemu_ios_ui_(push_frame|key|touch)|qemu_ios_glue' \
+            || { echo "::error::静态库缺少宿主 ABI 符号"; exit 1; }
+          echo "HOST_ABI_IOS_LIB_VERIFIED=arm64"
+
+      - name: 上传宿主 ABI 静态库
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-ios-host-arm64
+          path: engine/prebuilt/libqemu_ios_host.a
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # ② 尽力而为：iOS 依赖库交叉编译（脚本从未在 macOS 跑过，这里逐包实测）
+  # ---------------------------------------------------------------------------
+  ios-deps:
+    name: ② iOS 依赖库（glib/pixman/... 交叉编译）
+    runs-on: macos-15
+    timeout-minutes: 90
+    if: ${{ inputs.build_deps }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 强制刷新工作树到目标提交
+        run: |
+          git fetch --force origin "${{ github.sha }}"
+          git reset --hard "${{ github.sha }}"
+          git clean -fdxq
+
+      - name: 安装交叉编译工具（meson/ninja/pkg-config）
+        run: |
+          brew install meson ninja pkg-config
+          echo "meson      : $(meson --version)"
+          echo "ninja      : $(ninja --version)"
+          echo "pkg-config : $(pkg-config --version)"
+
+      - name: 编译 iOS 静态依赖库
+        id: deps
+        env:
+          WORK: ${{ env.WORK }}
+          LT_JOBS: 3
+        run: bash scripts/build-ios-deps.sh
+
+      - name: 汇总依赖构建结果
+        if: always()
+        run: bash scripts/sysroot-report.sh
+
+      - name: 上传依赖报告与静态库清单
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-sysroot-report
+          path: |
+            ${{ env.WORK }}/sysroot-report.json
+            ${{ env.WORK }}/sysroot/deps-libs.txt
+            ${{ env.WORK }}/sysroot/status/*.json
+            ${{ env.WORK }}/sysroot/status/*.log
+            ${{ env.WORK }}/sysroot/ios-cross.ini
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: 上传 iOS 静态库（供后续 QEMU 链接阶段复用）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-sysroot-prefix
+          path: ${{ env.WORK }}/sysroot/prefix/
+          retention-days: 14
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # ③ 诊断：iphoneos SDK 的 POSIX 假设探测（产出事实清单，不影响成败）
+  # ---------------------------------------------------------------------------
+  sdk-probe:
+    name: ③ iOS SDK 兼容性探测（诊断）
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 强制刷新工作树到目标提交
+        run: |
+          git fetch --force origin "${{ github.sha }}"
+          git reset --hard "${{ github.sha }}"
+          git clean -fdxq
+
+      - name: 探测 iphoneos SDK 的头文件 / 符号
+        env:
+          WORK: ${{ env.WORK }}
+        run: bash scripts/probe-ios-sdk.sh
+
+      - name: 上传探测报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-sdk-probe
+          path: ${{ env.WORK }}/ios-sdk-probe.json
+          retention-days: 30
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # 汇总：三个 job 的最终状态写进 workflow 总结
+  # ---------------------------------------------------------------------------
+  summary:
+    name: 验证汇总
+    runs-on: ubuntu-latest
+    needs: [host-abi, ios-deps, sdk-probe]
+    if: always()
+    steps:
+      - name: 写总结
+        run: |
+          {
+            echo "## 引擎 ② iOS 工具链验证汇总"
+            echo
+            echo "| 层 | Job | 结论 |"
+            echo "| --- | --- | --- |"
+            echo "| ① 宿主 ABI arm64 iphoneos 库 | host-abi | ${{ needs.host-abi.result }} |"
+            echo "| ② iOS 依赖库交叉编译 | ios-deps | ${{ needs.ios-deps.result }} |"
+            echo "| ③ iOS SDK 兼容性探测 | sdk-probe | ${{ needs.sdk-probe.result }} |"
+            echo
+            echo "> 结论边界：本 workflow 只验证「宿主 ABI 能编成 arm64 iphoneos 库」"
+            echo "> 与「依赖库能否交叉编译」，**不**意味着 QEMU 核心已链接进 App，"
+            echo "> 也不意味着 Android 能在 iOS 上启动。详见 docs/PORTING.md。"
+          } >> "$GITHUB_STEP_SUMMARY"
