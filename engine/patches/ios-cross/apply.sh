@@ -150,6 +150,17 @@ patch("Makefile.android",
       '\n'
       '# BUILD_STANDALONE_EMULATOR is only defined')
 
+# --- 8. HOST_LONGBITS：arm64 宿主确定 64 位，预设之（跳过执行型探针后默认仍是 32）------
+# 若不设，config-host.h 会写 HOST_LONG_BITS 32，导致 cpu-defs.h 里
+# CPU_TLB_ENTRY_BITS=4，而 64 位宿主上 CPUTLBEntry 实际超过 16 字节，
+# dummy[] 长度算成负数 → "array is too large (18446744073709551608)"。
+patch("android-configure.sh",
+      'HOST_LONGBITS=32\n'
+      'if [ "$TARGET_OS" = "$OS" ] ; then',
+      'HOST_LONGBITS=32\n'
+      'if [ "$OPTION_CROSS_IOS" = "yes" ] ; then HOST_LONGBITS=64 ; fi\n'
+      'if [ "$TARGET_OS" = "$OS" ] ; then')
+
 PY
 
 echo "IOS_CROSS_APPLIED=$QEMU_DIR"
