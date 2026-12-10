@@ -19,7 +19,9 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-QEMU="$ROOT/engine/vendor/qemu-android-4.0.4_r2.1"
+# QEMU_DIR 可由调用方覆盖：CI 里 fetch-engine.sh 用 ENGINE_DEST=$WORK/engine，
+# 源码实际落在 $WORK/engine/qemu-android-4.0.4_r2.1，而非默认 engine/vendor。
+QEMU="${QEMU_DIR:-$ROOT/engine/vendor/qemu-android-4.0.4_r2.1}"
 OUT="$ROOT/engine/prebuilt"
 WORK="${WORK:-$ROOT/.engine-work}"
 IOS_PREFIX="${IOS_PREFIX:-$WORK/sysroot/prefix}"

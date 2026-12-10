@@ -115,6 +115,7 @@ jobs:
       - name: 交叉编译核心库
         env:
           WORK: ${{ env.WORK }}
+          QEMU_DIR: ${{ env.WORK }}/engine/qemu-android-4.0.4_r2.1
           IOS_PREFIX: ${{ env.WORK }}/sysroot/prefix
           JOBS: 3
         run: |
