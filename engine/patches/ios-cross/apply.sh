@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# 在 --cross-aarch64 补丁之上，再给 QEMU1 的 android-configure.sh 加 --cross-ios 模式。
+#
+# 目标：用 Xcode 的 arm64-apple-ios 工具链（经 wrapper 提供）交叉编译 QEMU1 核心库，
+# 产出能被 iOS App 链接的静态库。与 Linux aarch64 模式的关键差别：
+#
+#   1) 工具链由调用方以 wrapper 路径给出（--cc=<wrapper>），wrapper 内含
+#      -arch arm64 -isysroot <iphoneos SDK> -miphoneos-version-min=15.0，
+#      因为 android-configure.sh 会把 $CC 当单条命令直接调用，带空格的参数不可靠。
+#   2) OS=darwin-aarch64 —— 走 CONFIG_DARWIN + BSD(=1) 分支：
+#      CONFIG_IOVEC、CONFIG_MADVISE 打开，MAP_ANONYMOUS→MAP_ANON、O_LARGEFILE=0。
+#      关键是**不**定义 CONFIG_LINUX，于是 os-posix.c 里的 <sys/prctl.h>、
+#      <sys/eventfd.h> 这些 Linux 专有 include 全部被 #ifdef 挡掉（SDK 探测证实
+#      iOS 没有这些头），qemu_eventfd() 自动退回到 qemu_pipe()。
+#   3) TARGET_OS=ios-aarch64（≠ OS）—— 让 `if [ "$TARGET_OS" = "$OS" ]` 的两个
+#      feature_run_exec（HOST_BIGENDIAN/HOST_LONGBITS）不成立。iOS 二进制无法在
+#      runner 上执行，必须跳过；这两个值全树没有被 C 代码使用，默认值无害。
+#      其余 feature_check_header 只编译不执行，交叉编译可正常完成。
+#   4) glib/pixman 的头文件与库路径由 --ios-prefix=<dir> 注入到 CFLAGS/LDFLAGS，
+#      <dir> 是 build-ios-deps.sh 产出的 sysroot/prefix。
+#
+# 幂等：所有改动先检查锚点/new 是否已存在，重复执行只会跳过。
+set -euo pipefail
+
+PATCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+QEMU_DIR="${1:-$(cd "$PATCH_DIR/../../.." && pwd)/engine/vendor/qemu-android-4.0.4_r2.1}"
+
+if [ ! -f "$QEMU_DIR/android-configure.sh" ]; then
+  echo "ERROR: 不是 QEMU1 源码树: $QEMU_DIR" >&2
+  exit 2
+fi
+
+python3 - "$QEMU_DIR" <<'PY'
+import sys, pathlib
+root = pathlib.Path(sys.argv[1])
+
+def patch(rel, old, new):
+    p = root / rel
+    s = p.read_text()
+    if new in s:
+        print("skip (already applied)", rel)
+        return
+    if old not in s:
+        raise SystemExit(f"patch anchor missing in {rel}: {old[:70]!r}")
+    p.write_text(s.replace(old, new, 1))
+    print("patched", rel)
+
+# --- 1. 新增三个选项变量（锚定在 aarch64 补丁已加入的 CROSS_PREFIX 行之后）--------
+patch("android-configure.sh",
+      'OPTION_CROSS_AARCH64=no\nCROSS_PREFIX=aarch64-linux-gnu-\n',
+      'OPTION_CROSS_AARCH64=no\n'
+      'CROSS_PREFIX=aarch64-linux-gnu-\n'
+      'OPTION_CROSS_IOS=no\n'
+      'IOS_CC_WRAPPER=\n'
+      'IOS_PREFIX=\n')
+
+# --- 2. 选项解析 ------------------------------------------------------------------
+patch("android-configure.sh",
+      '  --cross-aarch64=*)\n'
+      '    OPTION_CROSS_AARCH64=yes\n'
+      '    CROSS_PREFIX=$optarg\n'
+      '  ;;',
+      '  --cross-aarch64=*)\n'
+      '    OPTION_CROSS_AARCH64=yes\n'
+      '    CROSS_PREFIX=$optarg\n'
+      '  ;;\n'
+      '  --cross-ios)\n'
+      '    OPTION_CROSS_IOS=yes\n'
+      '  ;;\n'
+      '  --cross-ios=*)\n'
+      '    OPTION_CROSS_IOS=yes\n'
+      '    IOS_CC_WRAPPER=$optarg\n'
+      '  ;;\n'
+      '  --ios-prefix=*)\n'
+      '    IOS_PREFIX=$optarg\n'
+      '  ;;')
+
+# --- 3. iOS 工具链设置块，插在 aarch64 块之后、"we only support 32-bit" 之前 -------
+patch("android-configure.sh",
+      '# we only support generating 32-bit binaris on 64-bit systems.',
+      'if [ "$OPTION_CROSS_IOS" = "yes" ] ; then\n'
+      '    if [ -z "$IOS_CC_WRAPPER" ] ; then\n'
+      '        echo "ERROR: --cross-ios needs a CC wrapper (--cross-ios=<path>)"\n'
+      '        exit 1\n'
+      '    fi\n'
+      '    CPU=aarch64\n'
+      '    OS=darwin-aarch64\n'
+      '    HOST_OS=darwin\n'
+      '    HOST_ARCH=aarch64\n'
+      '    compute_host_tag\n'
+      '    CC="$IOS_CC_WRAPPER"\n'
+      '    # AR 必须是独立 wrapper：cc wrapper 会把 "ar" 当参数传给 clang。\n'
+      '    # 由调用方经环境变量 IOS_AR 提供（生成于 build-qemu-ios.sh）。\n'
+      '    AR="${IOS_AR:-ar}"\n'
+      '    LD=$CC\n'
+      '    OPTION_CC=$CC\n'
+      '    # QEMU1 老代码与 clang 的 PIE/stack-protector 默认值冲突；iOS 必须 64 位。\n'
+      '    CFLAGS="$CFLAGS -fPIC -fno-stack-protector -fno-pie -Wno-error"\n'
+      '    if [ -n "$IOS_PREFIX" ] ; then\n'
+      '        CFLAGS="$CFLAGS -I$IOS_PREFIX/include -I$IOS_PREFIX/include/glib-2.0 -I$IOS_PREFIX/lib/glib-2.0/include -I$IOS_PREFIX/include/pixman-1"\n'
+      '        LDFLAGS="$LDFLAGS -L$IOS_PREFIX/lib"\n'
+      '    fi\n'
+      '    echo "CrossIOS: CC=$CC AR=$AR PREFIX=$IOS_PREFIX"\n'
+      'fi\n\n'
+      '# we only support generating 32-bit binaris on 64-bit systems.')
+
+# --- 4. aarch64 已是 64 位，force_32bit_binaries 不会改它；无需额外处理 ------------
+
+# --- 5. TARGET_OS：iOS 模式设成与 OS 不同的值，跳过执行型探针 ----------------------
+patch("android-configure.sh",
+      'TARGET_OS=$OS\n'
+      'if [ "$OPTION_MINGW" = "yes" ] ; then',
+      'TARGET_OS=$OS\n'
+      'if [ "$OPTION_CROSS_IOS" = "yes" ] ; then\n'
+      '    # ≠ OS 使 `if [ "$TARGET_OS" = "$OS" ]` 的 run 探针不成立；\n'
+      '    # 但仍以 darwin- 开头，保留 BSD/CONFIG_IOVEC/CONFIG_MADVISE 分支。\n'
+      '    TARGET_OS=darwin-ios\n'
+      'fi\n'
+      'if [ "$OPTION_MINGW" = "yes" ] ; then')
+
+PY
+
+echo "IOS_CROSS_APPLIED=$QEMU_DIR"

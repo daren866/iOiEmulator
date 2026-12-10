@@ -1,0 +1,178 @@
+name: "引擎 ③ iOS 核心库交叉编译 (BLOCKERS=1)"
+
+# 攻 build-engine.sh --check 里 BLOCKERS=1 的唯一来源：用 Xcode 的 arm64-apple-ios
+# 工具链把 QEMU1 核心编成 engine/prebuilt/libqemu-arm.a。
+#
+# 为什么这次敢把它放进 CI（此前 engine-pipeline.yml 里是显式留空）：
+#   - 路线 A 的 aarch64 TCG 后端、宿主 ABI 接线已在 Linux aarch64 上编过并验证；
+#   - engine-ios-verify.yml 已实测：宿主 ABI 能编成 arm64 iphoneos 库、依赖库 7/7 成功、
+#     SDK 探测给出精确的缺失清单（CONFIG_LINUX 分支全被 #ifdef 挡掉）。
+#   剩下的只是把这些拼起来跑一次真实编译，把「推断」变成实际产物或实际错误。
+#
+# 两个 job 串跑：deps 编 iOS 静态依赖 → 上传 artifact；core 下载依赖 → 编 QEMU 核心。
+# 首次以 --diagnose 模式运行：即便编译失败也让 job 成功退出并上传日志，
+# 以便把真实错误一次性拿回来分析，而不是在 CI 上盲目迭代。
+on:
+  workflow_dispatch:
+    inputs:
+      diagnose:
+        description: "诊断模式：失败也上传日志、job 仍成功（收集首轮错误）"
+        type: boolean
+        required: false
+        default: true
+  workflow_call:
+    inputs:
+      diagnose:
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  WORK: ${{ github.workspace }}/.engine-work
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 依赖层：复用已实测 7/7 成功的 build-ios-deps.sh，产物传给 core
+  # ---------------------------------------------------------------------------
+  deps:
+    name: ① iOS 静态依赖库（glib/pixman/...）
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 强制刷新工作树到目标提交
+        run: |
+          git fetch --force origin "${{ github.sha }}"
+          git reset --hard "${{ github.sha }}"
+          git clean -fdxq
+
+      - name: 安装交叉编译工具
+        run: |
+          brew install meson ninja pkg-config
+          echo "meson=$(meson --version) ninja=$(ninja --version) pkg-config=$(pkg-config --version)"
+
+      - name: 编译依赖库
+        env:
+          WORK: ${{ env.WORK }}
+          LT_JOBS: 3
+        run: bash scripts/build-ios-deps.sh
+
+      - name: 汇总并校验依赖
+        run: |
+          bash scripts/sysroot-report.sh
+          test -f "$WORK/sysroot/prefix/lib/glib-2.0.pc" -o \
+                -f "$WORK/sysroot/prefix/lib/pkgconfig/glib-2.0.pc" \
+            || { echo "::error::glib .pc 缺失"; exit 1; }
+
+      - name: 上传依赖 prefix
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-sysroot-prefix-core
+          path: ${{ env.WORK }}/sysroot/prefix/
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # 核心层：拉引擎源码 + 依赖 → --cross-ios configure → make → libqemu-arm.a
+  # ---------------------------------------------------------------------------
+  core:
+    name: ② QEMU1 → libqemu-arm.a（--cross-ios）
+    runs-on: macos-15
+    timeout-minutes: 120
+    needs: deps
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 强制刷新工作树到目标提交
+        run: |
+          git fetch --force origin "${{ github.sha }}"
+          git reset --hard "${{ github.sha }}"
+          git clean -fdxq
+
+      - name: 拉取引擎源码并校验 commit
+        env:
+          ENGINE_DEST: ${{ env.WORK }}/engine
+        run: bash scripts/fetch-engine.sh
+
+      - name: 下载依赖 prefix
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-sysroot-prefix-core
+          path: ${{ env.WORK }}/sysroot/prefix/
+
+      - name: 显示工具链
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "iphoneos=$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "prefix libs=$(find "$WORK/sysroot/prefix" -name '*.a' | wc -l | tr -d ' ')"
+
+      - name: 交叉编译核心库
+        env:
+          WORK: ${{ env.WORK }}
+          IOS_PREFIX: ${{ env.WORK }}/sysroot/prefix
+          JOBS: 3
+        run: |
+          MODE=""
+          if [ "${{ inputs.diagnose }}" = "true" ]; then MODE="--diagnose"; fi
+          bash scripts/build-qemu-ios.sh $MODE
+
+      - name: 验证 libqemu-arm.a（若产出）
+        id: verify
+        run: |
+          LIB=engine/prebuilt/libqemu-arm.a
+          if [ -f "$LIB" ]; then
+            lipo -info "$LIB"
+            lipo -archs "$LIB" | grep -qw arm64 || { echo "::error::库不含 arm64"; exit 1; }
+            nm -gU "$LIB" | grep -qE 'qemu_main|cpu_exec|tcg_gen_code' \
+              || echo "::warning::未找到预期 QEMU 核心符号"
+            echo "result=PRODUCED" >> "$GITHUB_OUTPUT"
+            bash scripts/build-engine.sh --check || true
+          else
+            echo "::warning::libqemu-arm.a 未产出（诊断模式预期）"
+            echo "result=MISSING" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 上传核心库
+        if: steps.verify.outputs.result == 'PRODUCED'
+        uses: actions/upload-artifact@v4
+        with:
+          name: libqemu-arm-ios
+          path: engine/prebuilt/libqemu-arm.a
+          retention-days: 30
+
+      - name: 上传诊断日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-core-diagnose-logs
+          path: |
+            ${{ env.WORK }}/ios-core-logs/*.log
+            ${{ env.WORK }}/ios-core-logs/error-summary.txt
+          retention-days: 14
+          if-no-files-found: warn
+
+  summary:
+    name: 汇总
+    runs-on: ubuntu-latest
+    needs: [deps, core]
+    if: always()
+    steps:
+      - name: 写总结
+        run: |
+          {
+            echo "## 引擎 ③ iOS 核心库交叉编译"
+            echo
+            echo "| 阶段 | 结论 |"
+            echo "| --- | --- |"
+            echo "| 依赖库 | ${{ needs.deps.result }} |"
+            echo "| QEMU 核心 → libqemu-arm.a | ${{ needs.core.result }} |"
+            echo
+            echo "诊断日志见 artifact \`ios-core-diagnose-logs\`；首轮以诊断模式运行，"
+            echo "失败项用于收集真实编译错误清单，不代表最终结论。"
+          } >> "$GITHUB_STEP_SUMMARY"
