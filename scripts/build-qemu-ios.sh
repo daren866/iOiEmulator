@@ -80,7 +80,7 @@ echo "  RANLIB : $ranlib_wrap"
 
 # 依赖 prefix 必须存在（glib/pixman 头与库）。诊断模式允许缺失，只报 warning。
 if [ ! -d "$IOS_PREFIX/include/glib-2.0" ]; then
-  echo "::warning::iOS 依赖 prefix 不完整（$IOS_PREFIX），编译很可能在 glib 头文件处失败"
+  echo "::warning::iOS 依赖 prefix 不完整（${IOS_PREFIX}），编译很可能在 glib 头文件处失败"
 fi
 
 # ---- ② 应用补丁 -----------------------------------------------------------------
@@ -116,7 +116,7 @@ fi
 
 # ---- ④ make 静态库 --------------------------------------------------------------
 MAKE_LOG="$LOG_DIR/make.log"
-echo "== make 核心静态库（日志: $MAKE_LOG）=="
+echo "== make 核心静态库（日志: ${MAKE_LOG}）=="
 MAKE_TARGETS="objs/libs/emulator-target-arm.a objs/libs/emulator-libqemu.a objs/libs/emulator-common.a objs/libs/emulator-libelff.a"
 MAKE_RC=0
 if (cd "$QEMU" && make -j"${JOBS:-3}" $MAKE_TARGETS) >"$MAKE_LOG" 2>&1; then

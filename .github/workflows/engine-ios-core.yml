@@ -56,11 +56,23 @@ jobs:
           brew install meson ninja pkg-config
           echo "meson=$(meson --version) ninja=$(ninja --version) pkg-config=$(pkg-config --version)"
 
+      - name: 恢复依赖缓存
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.WORK }}/sysroot/prefix
+          key: ios-sysroot-${{ hashFiles('scripts/ios-deps.json', 'scripts/build-ios-deps.sh') }}-v1
+
       - name: 编译依赖库
+        if: steps.cache.outputs.cache-hit != 'true'
         env:
           WORK: ${{ env.WORK }}
           LT_JOBS: 3
         run: bash scripts/build-ios-deps.sh
+
+      - name: 缓存命中时报告
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: echo "依赖 prefix 来自缓存（$(find "$WORK/sysroot/prefix" -name '*.a' | wc -l | tr -d ' ') 个静态库）"
 
       - name: 汇总并校验依赖
         run: |
