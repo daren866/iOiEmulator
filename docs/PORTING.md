@@ -127,11 +127,22 @@ AOSP QEMU 的构建入口是 `android-configure.sh`（不是上游 `configure`�
 `gcc-aarch64-linux-gnu` / `g++-aarch64-linux-gnu` / `qemu-user-static` / Python3。
 加 `--bridge` 会把宿主 ABI 接线一起编进核心（见 2.6）。
 
-**iOS 侧（未完成）**：这套产物是 Linux aarch64 ELF，不能直接塞进 App。要得到
-`engine/prebuilt/libqemu-arm.a`（arm64-apple-ios），还需把 `CC/LD/AR` 换成 Xcode 的
-`arm64-apple-ios` 工具链并加 `-isysroot`，把 glib、pixman 先编成 iOS 静态库
-（`scripts/build-ios-deps.sh` + `ios-deps.json` 是可用起点，未针对新 QEMU 验证），
-并处理下面这些 POSIX/Linux 假设。这是当前 `BLOCKERS=1` 的唯一来源。
+**iOS 侧（依赖层已在 macOS CI 实测通过，链接层仍未完成）**：Linux aarch64 ELF 不能直接塞进 App。
+要得到 `engine/prebuilt/libqemu-arm.a`（arm64-apple-ios），还需把 `CC/LD/AR` 换成 Xcode 的
+`arm64-apple-ios` 工具链并加 `-isysroot`，并处理下面这些 POSIX/Linux 假设。
+其中依赖层这一步已不再是「推断」—— `.github/workflows/engine-ios-verify.yml` 在真实
+`macos-15` runner 上的实测结果（run `48569554907`，全绿）：
+
+| 验证项 | 实测结论 |
+| --- | --- |
+| 宿主 ABI 层 | `build-engine.sh --ios` 用 Xcode 编出 arm64 iphoneos 静态库，`lipo`/`nm` 核验架构与 ABI 符号通过 |
+| iOS 依赖库 | `build-ios-deps.sh` 交叉编译 **7/7 全成功**（glib/libffi/pixman/pcre2/proxy-libintl/libgpg-error/libgcrypt），产出 13 个 `.a` + 15 个 `.pc`，见 artifact `ios-sysroot-prefix` |
+| SDK 兼容性探测 | iphoneos 18.5：`MAP_JIT` / `MAP_ANONYMOUS` / `pthread_kill` / `pthread_sigmask` / `sysconf(_SC_NPROCESSORS_ONLN)` **可用**；`epoll` / `eventfd` / `signalfd` / `prctl` / `O_DIRECT` / `gettid` **缺失头文件与符号** |
+
+这把「iOS 那一跳还差什么」从猜测变成精确清单：事件循环后端（epoll/eventfd/signalfd）、
+`prctl`、`O_DIRECT` 是要在 QEMU1 里补的适配面；而 JIT 可用的底层原语（`MAP_JIT`）
+与线程信号（`pthread_kill`）在 SDK 层是齐的。剩下没做的是把这些适配落到 QEMU1 源码、
+用 iOS 工具链编出核心库并真正链接 —— 这是当前 `BLOCKERS=1` 的唯一来源。
 
 ### 2.5 宿主 ABI 接线（已完成，可编译验证）
 
@@ -194,7 +205,10 @@ QEMU 侧参数被正确接受（nand 映射、boot properties、kernel cmdline �
 | QEMU 完整交叉编译（Linux aarch64） | **已验证** —— `build-qemu-aarch64.sh` 从干净状态产出 `emulator-target-arm.a` + 可运行 `qemu-android-arm`，aarch64 后端符号齐备 |
 | 引擎命令行参数 | **已按源码校正**；自建 aarch64 QEMU 能在 qemu-user 下跑到 Android launcher 的 AVD setup 才停（非 TCG 问题），未进 guest 执行 |
 | 宿主 ABI 接线 | **已验证** —— `ios-wiring/apply.sh` 把取帧/输入/运行态挂进 QEMU，`--bridge` 完整链接通过、符号齐备、幂等 |
-| QEMU 链接为 iOS arm64 库 | **未做** —— 需 Xcode/iOS SDK + glib/pixman iOS 库 + `O_DIRECT` 等 POSIX 适配（主循环本身无需重写，见 2.5）；iOS JIT 策略见 2.3 |
+| 宿主 ABI 编 arm64 iphoneos 库 | **已验证（macOS CI）** —— `build-engine.sh --ios` 在 `macos-15` runner 上编出 arm64 静态库，`lipo`/`nm` 核验通过（run `48569554907`） |
+| iOS 依赖库交叉编译 | **已验证（macOS CI）** —— `build-ios-deps.sh` 在 `macos-15` runner 上 7/7 全成功，产出 13 个 `.a` + 15 个 `.pc`；此前从未在真实 macOS 上跑过 |
+| iOS SDK 兼容性 | **已实测（iphoneos 18.5）** —— `MAP_JIT`/`pthread_kill` 可用；`epoll`/`eventfd`/`signalfd`/`prctl`/`O_DIRECT`/`gettid` 缺失，精确清单见 2.4 与 artifact `ios-sdk-probe` |
+| QEMU 链接为 iOS arm64 库 | **未做** —— 依赖层已就绪（上两行），但 QEMU1 里的 epoll/O_DIRECT 等适配尚未落到源码，核心库还没用 iOS 工具链编出；iOS JIT 策略见 2.3 |
 | 真机启动 Android | **未做** |
 | 界面视觉 | **未在真机核对**，按设计稿的尺寸与色值实现 |
 
