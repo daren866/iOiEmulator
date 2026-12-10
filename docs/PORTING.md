@@ -63,31 +63,76 @@
 
 Android SDK 的 4.0.4 镜像是给 **goldfish** 板子编译的，必须用带 goldfish 设备模型的 QEMU —— 即 AOSP 的 `platform/external/qemu`。这个分支**没有 iOS 宿主层**，所以原来"直接复用"的便利没有了。
 
-### 2.2 待补的 iOS 宿主嵌入层
+### 2.2 宿主 ABI 层：已完成
 
-AOSP QEMU 0.13 分支是 POSIX/Linux 假设的，要跑在 iOS 上至少得补：
+`engine/host/` 里有真正可编译、可自测的 C 实现，不再是占位：
 
-| 模块 | 现状 | 要做的 |
+- `qemu_ios_ui.c`：双缓冲帧队列 + 事件环形队列，pthread 加锁，UI 线程不阻塞
+- `qemu_ios_glue.c`：事件 → AOSP `user_event_key/mouse/generic`（最终到 goldfish_events）
+- `qemu_ios_ui.h`：Swift 通过 `@_silgen_name` 调用的完整 ABI，含新增的
+  `qemu_ios_ui_key(linux_key_code, down)`
+- `bash scripts/build-engine.sh --self-test` 已通过；`--ios` 可产出
+  `libqemu_ios_host.a`（但它不是 QEMU 核心，不会被当成「引擎已链接」）
+
+QEMU 侧只差 4 行接线（DisplayUpdateListener + 主循环 pump），
+逐行写法见 [`engine/host/README.md`](../engine/host/README.md)。
+
+悬浮窗六键现在传的是 **Linux evdev keycode**（`KEY_BACK=158`、`KEY_HOME=102`、
+`KEY_APPSELECT=183`、`KEY_POWER=116`、`KEY_VOLUMEUP=115`、`KEY_VOLUMEDOWN=114`），
+不是 Android KeyEvent 值 —— goldfish_events 挂的是 Linux input 设备。
+Swift 侧同时保留 `androidKeyCode` 供 UI/日志使用。
+
+### 2.3 两个真正的硬阻塞
+
+这两条不是「再写点代码」就能绕过的，必须先做取舍：
+
+**(a) TCG 没有 aarch64 后端。** AOSP `android-4.0.4_r2.1` 的 QEMU 是 0.13 时代，
+`tcg/` 下只有 `arm`（32 位 ARM host）、`i386`、`x86_64`、`ppc`、`ppc64`、`sparc`、`hppa`，
+**没有 `tcg/aarch64`**。aarch64 host 支持到 QEMU 2.1 才出现。
+iOS 11 起不允许 32 位 App，iOS 15 上不可能跑一个 armv7 的宿主二进制。
+可选路径：
+
+| 路径 | 做法 | 代价 |
 | --- | --- | --- |
-| 显示 | `hw/goldfish_fb.c` 往一块内存写像素，无 iOS 后端 | 加一个 `qemu_ios_ui_frame()` 式的取帧 ABI（可参考 qemu-ios 的 `qemu-ios-ui.c`），上层用 `CADisplayLink` 轮询 → `CGImage` → `UIImageView`（`QemuEngineHostView` 已经写好了，等引擎供帧） |
-| 输入 | `hw/goldfish_events_device.c` 走 PS/2 式事件队列 | 补触摸注入（`qemu_ios_ui_touch`）与**按键注入**（`qemu_ios_ui_key(keycode, down)`，目前缺失） |
-| 主循环 | `vl-android.c` 依赖 `pthread_kill` 唤醒 vCPU 线程、`signalfd` | iOS 没有 `signalfd`，需换成 `pthread_cond` / `mach` 端口唤醒 |
-| 块设备 | 依赖 `pread`/`pwrite` + `O_DIRECT` | iOS 沙盒支持 `pread`/`pwrite`，但 `O_DIRECT` 要去掉 |
-| 网络 | `slirp-android` | 可先禁用，Android 起来不需要网络也能到桌面 |
+| A. 移植 TCG | 把 QEMU 2.1+ 的 `tcg/aarch64` 接进 QEMU1 的旧 TCG IR | `tcg-opc.h` 约束体系与 2.x 不同，softmmu 快路径的 host asm 也要补；数千行新代码 |
+| B. 换 QEMU2 | 用 AOSP `emu-2.4-release`（有 `tcg/aarch64` 和 QOM 版 goldfish 设备），写一个 32 位 goldfish machine 并移植 `goldfish_nand` | QOM/设备树接线量大，但代码生成后端不用重写 |
+| C. 缩小目标 | 承认只能在有 JIT 权限的环境跑 | 见下一条 |
 
-### 2.3 交叉编译
+实测辅助结论：`emu-2.4-release` 的 `tcg/aarch64/` 与
+`hw/{display,gpio,intc,input,misc,timer}/goldfish_*.c` 都在，
+但它的 `hw/arm/` 只有 64 位 `ranchu.c`，**没有 32 位 goldfish machine**。
 
-AOSP QEMU 的构建入口是 `android-configure.sh`（不是上游 `configure`），产物用 `make`，不是 meson/ninja。原来那套 `configure-engine-ios.sh` / `build-engine-lib.sh` 全部作废，需要按新构建系统重写。
+**(b) iOS 的 JIT 策略。** TCG 要 `mmap(PROT_READ|PROT_WRITE)` 写代码再
+`mprotect(PROT_READ|PROT_EXEC)`。普通侧载的第三方 App 拿不到这个权限。
+UTM 在非 JIT 模式下用 TCG interpreter（`CONFIG_TCG_INTERPRETER`）绕开，
+代价是十倍到百倍 slowdown。要么接受「能启动但不可交互」，要么要求带
+JIT entitlement 的侧载（那就上不了 App Store）。
+
+### 2.4 构建入口
+
+AOSP QEMU 的构建入口是 `android-configure.sh`（不是上游 `configure`），产物用 `make`，不是 meson/ninja。原来那套 `configure-engine-ios.sh` / `build-engine-lib.sh` 全部作废。
 
 依赖仍然要先编成 iOS 静态库：glib、pixman（`scripts/build-ios-deps.sh` + `ios-deps.json` 是可用起点，未针对新 QEMU 验证）。
 
-### 2.4 按键注入 ABI
+### 2.5 命令行参数已按实机源码校正（不是猜的）
 
-悬浮窗六个键已经接到 `GuestKey`（`back=4`、`home=3`、`appSwitch=187`、`power=26`、`volumeUp=24`、`volumeDown=25`，取自 `KeyEvent.java`），但引擎侧没有通道，`QemuEngineBridge.sendKey` 目前只写日志。补法：在 `hw/goldfish_events_device.c` 加一个入口，导出 `qemu_ios_ui_key`，桥接层改成 `@_silgen_name` 调用。
+| 参数 | 之前（错） | 现在（对） | 依据 |
+| --- | --- | --- | --- |
+| `-M` | `goldfish` | `android_arm` | `hw/android_arm.c` 的 `android_arm_machine`；整棵源码里没有名为 goldfish 的 machine |
+| 分区 | `-drive if=none,...` | `-nand system,size=...,file=...,readonly` | `hw/goldfish_nand.c:nand_add_dev()`；SDK r21.1 `emulator64-arm -sysdir …` 的 verbose 日志实测也是 `-nand` |
+| 内核参数 | `androidboot.force_normal_boot=1` | 删掉 | Android 9+ 动态分区参数，ICS 不认识；`android.qemud=ttyS1` 由 `vl-android.c:3869` 自己追加 |
+| `-smp` | 设置页的值 | 固定 1 | `android_arm_init_` 内 `info.nb_cpus = 1` |
 
-### 2.5 性能预期
+顺带用 SDK r21.1 的 `emulator64-arm` + 4.0.4 镜像做过一次真实引导尝试：
+QEMU 侧参数被正确接受（nand 映射、boot properties、kernel cmdline 都打印出来了），
+但内核解压阶段反复重启（`Uncompressing Linux...` 循环），未到 Android init。
+因此**镜像与命令行组合尚未拿到「成功进入桌面」的证据**，不能写成已验证。
 
-TCG 纯软件翻译 ARM32 guest，无 JIT。参考同类项目，Android 4.0.4 的启动大概需要数分钟，桌面滑动可能只有个位数帧率。这是全系统模拟的固有代价，不是实现缺陷。
+### 2.6 性能预期
+
+即使 TCG 问题解决，纯软件翻译 ARM32 guest 也很慢。参考同类项目，Android 4.0.4
+启动大约数分钟，桌面滑动个位数帧率。如果再叠加 iOS 非 JIT 的 TCG interpreter，
+基本不可交互 —— 这是路线选择问题，不是实现缺陷。
 
 ---
 
@@ -95,11 +140,13 @@ TCG 纯软件翻译 ARM32 guest，无 JIT。参考同类项目，Android 4.0.4 �
 
 | 项 | 状态 |
 | --- | --- |
-| Swift 代码编译 | **未验证** —— 本机是 Linux，无 Xcode/`swiftc`，无法编译 iOS 工程 |
-| 镜像拉取与内嵌 | **已验证** —— 脚本本地跑通，四个文件产出且 gzip 完整性通过 |
+| Swift 语法/类型检查 | **已验证** —— Swift 5.9.2 `swiftc -parse` 全部 12 个文件通过，Model + Engine 层 `-typecheck` exit 0；iOS 工程本体仍需 macOS |
+| 镜像拉取与内嵌 | **已验证** —— 脚本本地跑通，四个文件产出且 gzip 完整性通过；CI 的 `ANDROID_IMAGE_EMBEDDED=true` |
 | 引擎源码锁定 | **已验证** —— 浅克隆成功，commit 与 tag 一致，19 个 goldfish 文件齐备 |
-| 引擎交叉编译 | **未开始** |
+| 宿主 ABI 层 | **已验证** —— Linux 上 `-Wall -Wextra -Werror` 编译 + 自测通过 |
+| 引擎命令行参数 | **已按源码校正**，但真实引导只到「内核解压循环」，未进 Android init |
+| 引擎交叉编译（QEMU 核心） | **阻塞** —— 缺 `tcg/aarch64` + iOS JIT 策略，见 2.3 |
 | 真机启动 Android | **未做** |
 | 界面视觉 | **未在真机核对**，按设计稿的尺寸与色值实现 |
 
-上面「未验证」的两项只能靠 macOS 上的 `tuist generate` + `xcodebuild` 与真机侧载来确认。CI 每次 push 都会跑一遍编译，那是最早能拿到真实反馈的地方。
+iOS 工程本体只能靠 macOS 上的 `tuist generate` + `xcodebuild` 确认；CI 每次 push 都会跑一遍编译，那是最早能拿到真实反馈的地方。

@@ -52,6 +52,21 @@ enum GuestKey {
         case .volumeDown: return 25  // KEYCODE_VOLUME_DOWN
         }
     }
+
+    /// goldfish_events 走的是 Linux input 子系统，引擎侧收到的是 evdev keycode，
+    /// 不是 Android 的 KeyEvent keycode。映射取自
+    /// `bionic/libc/kernel/uapi/linux/input-event-codes.h`（KEY_xxx）。
+    /// Android 侧再由 InputReader 的 KeyCharacterMap 转成 KeyEvent。
+    var linuxKeyCode: Int32 {
+        switch self {
+        case .back: return 158       // KEY_BACK
+        case .home: return 102       // KEY_HOME
+        case .appSwitch: return 183  // KEY_APPSELECT
+        case .power: return 116      // KEY_POWER
+        case .volumeUp: return 115   // KEY_VOLUMEUP
+        case .volumeDown: return 114 // KEY_VOLUMEDOWN
+        }
+    }
 }
 
 /// 引擎抽象层。移植完成后由 `QemuEngineBridge` 实现，

@@ -37,6 +37,11 @@ private func c_qemu_ios_ui_touch(_ slot: Int32, _ phase: Int32,
 @_silgen_name("qemu_ios_ui_button")
 private func c_qemu_ios_ui_button(_ button: Int32, _ down: Bool)
 
+/// 新增：Linux evdev keycode → goldfish_events 的按键注入通道。
+/// 由 engine/host/qemu_ios_ui.c 实现，QEMU glue 侧调用 qemu_ios_ui_dequeue_key()。
+@_silgen_name("qemu_ios_ui_key")
+private func c_qemu_ios_ui_key(_ linuxKeyCode: Int32, _ down: Bool)
+
 @_silgen_name("qemu_ios_ui_ready")
 private func c_qemu_ios_ui_ready() -> Bool
 
@@ -151,13 +156,16 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
 
     /// 悬浮窗的返回 / 桌面 / 多任务 / 电源 / 音量键。
     ///
-    /// 宿主 ABI 目前只导出触摸与鼠标键（`qemu_ios_ui_touch` / `qemu_ios_ui_button`），
-    /// 没有按键注入通道。要真正按下 Android 的 `KEYCODE_BACK` 等，需要在引擎侧
-    /// 新增一个 `qemu_ios_ui_key(keycode, down)` 并接到 goldfish 的
-    /// `goldfish_events` 设备上。引擎未提供之前这里只记录，不做假动作。
+    /// goldfish_events 接收 Linux evdev keycode；Swift 侧传 `linuxKeyCode`，
+    /// 宿主层把它放进按键队列，由引擎 glue 在 CPU 线程里依次注入。
+    /// 引擎尚未编入时这个类的实例根本不会被创建（Project.swift 条件编译），
+    /// 所以这里不需要再判断 ENGINE_LINKED。
     func sendKey(_ key: GuestKey) {
-        NSLog("[iOiEmulator] sendKey %@ (android keycode %d) —— 引擎尚未提供按键注入 ABI",
-              String(describing: key), key.androidKeyCode)
+        c_qemu_ios_ui_key(key.linuxKeyCode, true)
+        // 按下与抬起之间留一个可以看到的间隔，避免某些 ROM 把短按吞掉。
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.06) {
+            c_qemu_ios_ui_key(key.linuxKeyCode, false)
+        }
     }
 
     func restoreSnapshot(at path: String) throws {
@@ -181,11 +189,16 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
 
     // MARK: - 命令行
 
-    /// 机器名。Android 4.0.4 的 SDK 镜像是给 goldfish 板子编译的。
-    static let machineName = "goldfish"
+    /// 机器名。AOSP QEMU1 里这块板子注册的名字是 `android_arm`，不是 `goldfish`
+    /// （`hw/android_arm.c` 的 `android_arm_machine`）。`goldfish` 是设备家族名，
+    /// 不是 QEMU 的 machine 名 —— 传 `-M goldfish` 会直接报 "Unknown machine"。
+    /// 该结论已用 SDK r21.1 的 emulator64-arm 与 4.0.4 源码双向核对。
+    static let machineName = "android_arm"
 
     /// 内核命令行。ICS 的 `init` 靠 `androidboot.hardware` 找到
     /// `/system/etc/init.goldfish.rc`，`qemu=1` 让 HAL 走模拟器分支。
+    /// `android.qemud=ttyS1` 由 vl-android.c:3869 自行追加，不要在这里重复。
+    /// `androidboot.force_normal_boot` 是 Android 9+ 动态分区参数，对 ICS 无意义。
     static func kernelCommandLine(configuration: VMConfiguration) -> String {
         [
             "console=ttyS0",
@@ -194,17 +207,27 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
             "androidboot.serialno=iOiEmulator",
             "qemu=1",
             "qemu.gles=0",
-            "androidboot.force_normal_boot=1"
+            "android.checkjni=1",
+            "ndns=2"
         ].joined(separator: " ")
+    }
+
+    /// NAND 分区大小。goldfish_nand.c 的 `nand_add_dev()` 会向上取整到
+    /// erase unit（page 2048 + extra 64，erasepages 64 = 132 KiB）。
+    private static func fileSize(_ path: String) -> UInt64 {
+        guard let size = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber
+        else { return 0 }
+        return size.uint64Value
     }
 
     /// 构造 QEMU 命令行。
     ///
-    /// 与原来给 iPod/iPhone 用的版本相比：
-    ///   - `-M` 从 `iPod-Touch-1G,bootrom=…` 换成 `goldfish`；
-    ///   - 不再用机器选项传 NAND，改用 `-kernel` / `-initrd` / `-drive`；
-    ///   - `-m` / `-smp` 来自设置页；
-    ///   - 去掉 `-snapshot`：/data 需要持久化，否则每次重启都回到初始状态。
+    /// 关键点：AOSP 的 QEMU1 **不认** `-drive if=none,id=system,...`。
+    /// Android 的块设备是 `goldfish_nand`，由私有选项 `-nand` 注册
+    /// （`hw/goldfish_nand.c:nand_add_dev`，`qemu-options.hx:DEF("nand", ...)`）。
+    /// 分区名必须是 `system` / `userdata` / `cache`，内核 ramdisk 的 init.rc
+    /// 按 `mtd@system` / `mtd@userdata` 挂载，名字不匹配会卡在 mounting。
+    /// 这组参数与 SDK r21.1 `emulator64-arm -sysdir ...` 打印出的 QEMU options 一致。
     static func makeArguments(
         configuration: VMConfiguration,
         kernel: String,
@@ -213,17 +236,23 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
         userdata: String,
         snapshot: String?
     ) -> [String] {
+        let systemSize = max(fileSize(system), 576716800) // 内嵌镜像 550 MiB
+        let userdataSize = UInt64(configuration.diskGB) * 1024 * 1024 * 1024
+
         var a: [String] = [
             "iOiEmulator",
             "-M", machineName,
             "-kernel", kernel,
             "-initrd", ramdisk,
             "-append", kernelCommandLine(configuration: configuration),
-            // system 只读挂载；userdata 可写，Android 起来后会写 /data
-            "-drive", "if=none,id=system,file=\(system),readonly=on,format=raw",
-            "-drive", "if=none,id=userdata,file=\(userdata),format=raw",
+            "-nand", "system,size=0x\(String(systemSize, radix: 16)),file=\(system),readonly",
+            "-nand", "userdata,size=0x\(String(userdataSize, radix: 16)),file=\(userdata)",
+            // /cache 由引擎建临时文件；ICS 的 init.rc 需要它做 OTA/cache
+            "-nand", "cache,size=0x4200000",
             "-m", "\(configuration.ramMB)",
-            "-smp", "\(configuration.cores)",
+            // android_arm_init_ 固定 info.nb_cpus = 1；-smp >1 在 QEMU1 会被忽略，
+            // 传 1 免得误导（设置页的核心数保留，待引擎支持 SMP 后再放开）。
+            "-smp", "1",
             // 显示走 qemu_ios_ui_frame() 轮询，不用 QEMU 自带显示后端
             "-display", "none",
             "-rtc", "base=localtime"

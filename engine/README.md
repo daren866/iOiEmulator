@@ -3,6 +3,7 @@
 本目录存放**引擎源码的锁定清单**，不直接存放源码（21 MB 工作树，且属 GPL）。
 
 - `SOURCES.json` — 引擎仓库、tag、commit、许可、构建入口。
+- `host/` — **已实装**的宿主 ABI 层（帧队列 / 输入队列 / QEMU glue / 自测）。
 - `vendor/` — `scripts/fetch-engine.sh` 的落地目录，已被 `.gitignore` 忽略。
 
 ## 目标引擎
@@ -28,7 +29,7 @@ bash scripts/fetch-engine.sh          # 浅克隆 + 校验 commit + 删 .git + �
 ## 两个坑
 
 1. **不要用 tarball 哈希锁定**。`android.googlesource.com` 的 `+archive/<ref>.tar.gz` 是服务端动态打包，同一 ref 两次下载字节数都不同（实测 4033978 / 4033332）。只有 git commit 是可复现的锚点。
-2. **没有 iOS 宿主层**。这个分支是 POSIX/Linux 假设的，显示、输入、主循环都要自己补 —— 见 [docs/PORTING.md](../docs/PORTING.md)。
+2. **没有 iOS 宿主层，也没有 aarch64 TCG 后端**。这个分支是 POSIX/Linux 假设的，`tcg/` 下只有 32 位 ARM / i386 / x86_64 / PPC / SPARC；iOS 15 是 arm64-only。宿主 ABI 层已在 `host/` 实装并自测，但 QEMU 核心的 aarch64 移植仍是硬阻塞 —— 见 [docs/PORTING.md](../docs/PORTING.md) 与 [host/README.md](host/README.md)。
 
 ## 边界
 

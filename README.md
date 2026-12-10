@@ -134,14 +134,15 @@ just ipa                # Tuist 生成工程 → archive → IPA
 
 ## 还剩什么
 
-界面和打包链是完整的，缺的是引擎。按依赖顺序：
+界面、镜像、打包链、**宿主 ABI 层**都已完成并验证；缺的是 QEMU 核心。按依赖顺序：
 
-1. **iOS 宿主嵌入层** —— AOSP QEMU 0.13 分支没有 iOS 支持。需要补：EAGL 显示后端（把 goldfish fb 画到 `CAEAGLLayer`/`IOSurface`）、触摸与按键注入（接 `goldfish_events`）、主循环改造（`vl-android.c` 依赖 POSIX 线程与 `pthread_kill`，iOS 要绕开）
-2. **交叉编译** —— 用 `android-configure.sh` 配出 arm64-apple-ios 目标，把 glib/pixman 等依赖先编成 iOS 静态库（`scripts/build-ios-deps.sh` 仍是可用的起点）
-3. **按键注入 ABI** —— 悬浮窗的返回/桌面/多任务/电源/音量键已经接到 `GuestKey`，但引擎侧还没有 `qemu_ios_ui_key(keycode, down)` 通道，目前只记录日志
-4. **性能验证** —— TCG 纯软件模拟 ICS，需要实测帧率与可用性
+1. **已完成：宿主 ABI** —— `engine/host/` 提供了带锁的帧队列与事件队列，六键以 Linux evdev keycode 注入 goldfish_events，`QemuEngineBridge` 的命令行参数也已按 AOSP 源码校正（`-M android_arm`、`-nand` 分区）。`bash scripts/build-engine.sh --self-test` 通过
+2. **硬阻塞：TCG 后端** —— AOSP 4.0.4 的 QEMU 是 0.13 时代，`tcg/` 里没有 `aarch64`；iOS 15 又不允许 32 位 App。要么把 QEMU 2.1+ 的 `tcg/aarch64` 移植进来，要么换用 `emu-2.4-release`（有 aarch64 TCG + QOM goldfish，但要补 32 位 machine 与 `goldfish_nand`）
+3. **硬阻塞：iOS JIT** —— TCG 需要 `PROT_EXEC`；普通侧载拿不到，只能走 TCG interpreter（慢到不可用）或使用带 JIT entitlement 的侧载
+4. **交叉编译与依赖** —— `android-configure.sh` + make；glib/pixman 的起点在 `scripts/build-ios-deps.sh`
+5. **性能验证** —— 即使上面都解决，TCG 软件模拟 ICS 也只是个位数帧率
 
-细节见 [docs/PORTING.md](docs/PORTING.md)。
+细节见 [docs/PORTING.md](docs/PORTING.md) 和 [engine/host/README.md](engine/host/README.md)。
 
 ---
 
