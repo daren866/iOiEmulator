@@ -73,7 +73,8 @@ let androidImageReady: Bool = {
     return entries.contains { $0.hasPrefix("android404_") }
 }()
 
-let appResources: ResourceFileList = androidImageReady
+// Tuist 4.x 的 resources 参数类型是 ResourceFileElements（不是 ResourceFileList）。
+let appResources: ResourceFileElements = androidImageReady
     ? ["iOiEmulator/Assets.xcassets", "iOiEmulator/AndroidImage/*"]
     : ["iOiEmulator/Assets.xcassets"]
 
