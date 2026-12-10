@@ -161,6 +161,30 @@ patch("android-configure.sh",
       'if [ "$OPTION_CROSS_IOS" = "yes" ] ; then HOST_LONGBITS=64 ; fi\n'
       'if [ "$TARGET_OS" = "$OS" ] ; then')
 
+# --- 9. Apple clang 不支持 file-scope register asm 全局寄存器变量 ----------------
+# 诊断错误：fatal error: error in backend: Invalid register name "x19".
+# 根因：target-arm/exec.h:22 的 `register ... env asm(AREG0)` 是 GCC 全局寄存器
+# 变量扩展，Apple clang 在 AArch64 上不支持。TCG 模式不需要把 env 固定在物理
+# 寄存器（那是 dyngen 时代的性能优化），退回普通全局变量即可正确工作。
+# 用 __APPLE__ 判断，Linux aarch64 (gcc) 不受影响。
+patch("dyngen-exec.h",
+      '#elif defined(__aarch64__)\n'
+      '#define AREG0 "x19"',
+      '#elif defined(__aarch64__) && !defined(__APPLE__)\n'
+      '#define AREG0 "x19"\n'
+      '#elif defined(__aarch64__) && defined(__APPLE__)\n'
+      '/* Apple clang 不支持 file-scope register asm 变量：不定义 AREG0，\n'
+      '   env 退回普通全局变量（见 target-arm/exec.h）。 */')
+
+patch("target-arm/exec.h",
+      'register struct CPUARMState *env asm(AREG0);',
+      '#ifdef AREG0\n'
+      'register struct CPUARMState *env asm(AREG0);\n'
+      '#else\n'
+      '/* Apple clang: no global register variable; plain global is fine for TCG. */\n'
+      'struct CPUARMState *env;\n'
+      '#endif')
+
 PY
 
 echo "IOS_CROSS_APPLIED=$QEMU_DIR"
