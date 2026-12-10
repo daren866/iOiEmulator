@@ -118,6 +118,38 @@ patch("android-configure.sh",
       'fi\n'
       'if [ "$OPTION_MINGW" = "yes" ] ; then')
 
+# --- 6. config.make 写入 CONFIG_IOS_CROSS，供 Makefile.android 跳过 macOS SDK 检查 --
+patch("android-configure.sh",
+      'echo "BUILD_STANDALONE_EMULATOR := true" >> $config_mk',
+      'echo "BUILD_STANDALONE_EMULATOR := true" >> $config_mk\n'
+      'if [ "$OPTION_CROSS_IOS" = "yes" ] ; then\n'
+      '    echo "CONFIG_IOS_CROSS := true" >> $config_mk\n'
+      'fi')
+
+# --- 7. Makefile.android：iOS 交叉编译跳过 Leopard/macOS 10.5 SDK 硬检查 ----------
+# 这段是「在 macOS 上原生编译 QEMU」用的，要求 /Developer/SDKs/MacOSX10.5.sdk；
+# iOS 交叉编译时工具链 wrapper 已自带 -isysroot iphoneos，不该再叠加 macOS SDK。
+patch("Makefile.android",
+      'ifeq ($(HOST_OS),darwin)\n'
+      '    MY_CFLAGS += -mdynamic-no-pic -D_DARWIN_C_SOURCE=1',
+      'ifeq ($(HOST_OS),darwin)\n'
+      'ifneq ($(CONFIG_IOS_CROSS),true)\n'
+      '    MY_CFLAGS += -mdynamic-no-pic -D_DARWIN_C_SOURCE=1')
+
+# 在 darwin 分支结束（紧接 BUILD_STANDALONE_EMULATOR 注释前）补回 endif
+patch("Makefile.android",
+      '        MY_LDLIBS += -isysroot $(LEOPARD_SDK) -Wl,-syslibroot,$(LEOPARD_SDK) -mmacosx-version-min=10.5\n'
+      '    endif\n'
+      'endif\n'
+      '\n'
+      '# BUILD_STANDALONE_EMULATOR is only defined',
+      '        MY_LDLIBS += -isysroot $(LEOPARD_SDK) -Wl,-syslibroot,$(LEOPARD_SDK) -mmacosx-version-min=10.5\n'
+      '    endif\n'
+      'endif\n'
+      'endif # !CONFIG_IOS_CROSS\n'
+      '\n'
+      '# BUILD_STANDALONE_EMULATOR is only defined')
+
 PY
 
 echo "IOS_CROSS_APPLIED=$QEMU_DIR"
