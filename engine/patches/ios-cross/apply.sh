@@ -230,6 +230,30 @@ patch("slirp-android/slirp.h",
       'typedef unsigned char  u_char;\n'
       'typedef unsigned long  u_long;')
 
+# --- 10c2. iOS 上 tap_open 里的 devname() 未声明（隐式 int→指针）---------------
+# 诊断错误：net-android.c:1283: error: incompatible integer to pointer conversion
+#   assigning to 'char *' from 'int'
+# CONFIG_BSD 分支的 tap_open() 用 BSD devname() 取 /dev/tap 名；iOS SDK 无此声明。
+# iOS 用用户态 slirp 网络，根本不开 /dev/tap；让 tap_open 直接返回 -1 即可
+# （调用方 net_tap_init 在 fd<0 时直接返回，不使用 ifname）。
+patch("net-android.c",
+      '#if defined (CONFIG_BSD) || defined (__FreeBSD_kernel__)\n'
+      'static int tap_open(char *ifname, int ifname_size)\n'
+      '{\n'
+      '    int fd;\n'
+      '    char *dev;\n'
+      '    struct stat s;',
+      '#if defined (CONFIG_BSD) || defined (__FreeBSD_kernel__)\n'
+      'static int tap_open(char *ifname, int ifname_size)\n'
+      '{\n'
+      '    int fd;\n'
+      '    char *dev;\n'
+      '    struct stat s;\n'
+      '#if defined(__APPLE__)\n'
+      '    /* iOS: no /dev/tap; user-mode slirp is used instead. */\n'
+      '    (void)ifname; (void)ifname_size; return -1;\n'
+      '#endif')
+
 # --- 10d. iOS SDK 无 Cocoa/QTKit/CoreAudio，用 stub 替换 macOS 相机后端 ----------
 # 诊断预期错误：camera-capture-mac.m:23: error: 'Cocoa/Cocoa.h' file not found
 # HOST_OS=darwin 会编入 android/camera/camera-capture-mac.m（ObjC，import
