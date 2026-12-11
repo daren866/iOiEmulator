@@ -185,6 +185,22 @@ patch("target-arm/exec.h",
       'struct CPUARMState *env;\n'
       '#endif')
 
+# --- 10. iOS SDK 把 system() 显式标记为 unavailable ------------------------------
+# 诊断错误：arm-semi.c:361:37: error: 'system' is unavailable: not available on iOS
+# SYS_SYSTEM 是 semihosting 的「在宿主执行命令」调试功能，Android guest 不会用；
+# softmmu 分支的 set_swi_errno() 只是原样返回传入 code（见同文件非 USER_ONLY 分支），
+# 因此 iOS 上直接回报 (uint32_t)-1 / ENOSYS 即可，行为对 guest 无实际影响。
+patch("arm-semi.c",
+      '            ret = set_swi_errno(ts, system(s));',
+      '#ifdef __APPLE__\n'
+      '            /* iOS SDK: system() is unavailable; SYS_SYSTEM is unused by\n'
+      '               Android guests. Report ENOSYS without executing anything. */\n'
+      '            errno = ENOSYS;\n'
+      '            ret = set_swi_errno(ts, (uint32_t)-1);\n'
+      '#else\n'
+      '            ret = set_swi_errno(ts, system(s));\n'
+      '#endif')
+
 PY
 
 echo "IOS_CROSS_APPLIED=$QEMU_DIR"
