@@ -84,9 +84,11 @@ QEMU 侧的接线（DisplayUpdateListener + 主循环 pump）已由
 不是 Android KeyEvent 值 —— goldfish_events 挂的是 Linux input 设备。
 Swift 侧同时保留 `androidKeyCode` 供 UI/日志使用。
 
-### 2.3 两个真正的硬阻塞
+### 2.3 硬阻塞：只剩 iOS 的 JIT 权限
 
-这两条不是「再写点代码」就能绕过的，必须先做取舍：
+早期列了两条硬阻塞。**(a) TCG aarch64 后端已实装并跑通**（下文保留过程记录）；
+编译与链接层面的 iOS 适配也已在 macOS CI 上全部打通，见 2.8。
+现在**唯一剩下的硬阻塞是运行时的 JIT 权限**，它不是「再写点代码」能绕过的，必须先做取舍：
 
 **(a) TCG 没有 aarch64 后端 —— 路线 A 已实装。** AOSP `android-4.0.4_r2.1`
 的 QEMU 是 0.13 时代，`tcg/` 下原本只有 32 位 ARM / i386 / x86_64 / PPC / SPARC / hppa。
@@ -112,11 +114,13 @@ iOS 15 不允许 32 位 App。现已把 QEMU 2.x 的 aarch64 指令编码移植�
 实测辅助结论：`emu-2.4-release` 的 `hw/arm/` 只有 64 位 `ranchu.c`，没有 32 位 goldfish machine。
 
 
-**(b) iOS 的 JIT 策略。** TCG 要 `mmap(PROT_READ|PROT_WRITE)` 写代码再
+**iOS 的 JIT 策略。** TCG 要 `mmap(PROT_READ|PROT_WRITE)` 写代码再
 `mprotect(PROT_READ|PROT_EXEC)`。普通侧载的第三方 App 拿不到这个权限。
 UTM 在非 JIT 模式下用 TCG interpreter（`CONFIG_TCG_INTERPRETER`）绕开，
-代价是十倍到百倍 slowdown。要么接受「能启动但不可交互」，要么要求带
-JIT entitlement 的侧载（那就上不了 App Store）。
+代价是十倍到百倍 slowdown。**本工程用的 AOSP `android-4.0.4_r2.1` 源码树里
+没有 TCI 解释器**（QEMU 0.13 时代，TCI 尚未合入），所以这份源码只有 TCG 原生
+代码生成一条路，无法照搬 UTM 的非 JIT 方案。要么接受带 JIT entitlement 的侧载，
+要么把整条引擎换成支持解释执行的新版 QEMU —— 这属于路线选择，见 2.7。
 
 ### 2.4 构建入口
 
@@ -127,10 +131,10 @@ AOSP QEMU 的构建入口是 `android-configure.sh`（不是上游 `configure`�
 `gcc-aarch64-linux-gnu` / `g++-aarch64-linux-gnu` / `qemu-user-static` / Python3。
 加 `--bridge` 会把宿主 ABI 接线一起编进核心（见 2.6）。
 
-**iOS 侧（依赖层已在 macOS CI 实测通过，链接层仍未完成）**：Linux aarch64 ELF 不能直接塞进 App。
-要得到 `engine/prebuilt/libqemu-arm.a`（arm64-apple-ios），还需把 `CC/LD/AR` 换成 Xcode 的
+**iOS 侧（已完成，见 2.8）**：Linux aarch64 ELF 不能直接塞进 App。
+要得到 `engine/prebuilt/libqemu-arm.a`（arm64-apple-ios），需要把 `CC/LD/AR` 换成 Xcode 的
 `arm64-apple-ios` 工具链并加 `-isysroot`，并处理下面这些 POSIX/Linux 假设。
-其中依赖层这一步已不再是「推断」—— `.github/workflows/engine-ios-verify.yml` 在真实
+依赖层这一步已不再是「推断」—— `.github/workflows/engine-ios-verify.yml` 在真实
 `macos-15` runner 上的实测结果（run `48569554907`，全绿）：
 
 | 验证项 | 实测结论 |
@@ -141,8 +145,9 @@ AOSP QEMU 的构建入口是 `android-configure.sh`（不是上游 `configure`�
 
 这把「iOS 那一跳还差什么」从猜测变成精确清单：事件循环后端（epoll/eventfd/signalfd）、
 `prctl`、`O_DIRECT` 是要在 QEMU1 里补的适配面；而 JIT 可用的底层原语（`MAP_JIT`）
-与线程信号（`pthread_kill`）在 SDK 层是齐的。剩下没做的是把这些适配落到 QEMU1 源码、
-用 iOS 工具链编出核心库并真正链接 —— 这是当前 `BLOCKERS=1` 的唯一来源。
+与线程信号（`pthread_kill`）在 SDK 层是齐的。这些适配现已全部落到
+[`engine/patches/ios-cross/apply.sh`](../engine/patches/ios-cross/apply.sh)，
+iOS 核心库与 IPA 链接均已跑通，过程见 2.8。
 
 ### 2.5 宿主 ABI 接线（已完成，可编译验证）
 
@@ -191,6 +196,47 @@ QEMU 侧参数被正确接受（nand 映射、boot properties、kernel cmdline �
 启动大约数分钟，桌面滑动个位数帧率。如果再叠加 iOS 非 JIT 的 TCG interpreter，
 基本不可交互 —— 这是路线选择问题，不是实现缺陷。
 
+### 2.8 iOS 核心库与 IPA 链接（已打通）
+
+`.github/workflows/engine-ios-core.yml` 现在是完整流水线：
+① iOS 静态依赖库 → ② QEMU1 交叉编译 `libqemu-arm.a` → 组装引擎产物包 →
+③ `workflow_call` 调 `build-unsigned-ipa.yml` 打包并发布 Release。
+run `48757604587`（commit `f0de57c`）全绿，产物：
+`libqemu-arm-ios`（arm64 Mach-O，10.7 MB / 250 个对象）、`ios-engine-bundle`、
+`unsigned-ipa-25`，以及 Release `build-25`。
+
+从「依赖层就绪」到「Xcode 链接通过」共经历 20 余轮诊断式编译
+（`diagnose=true` 每次上传 `make.log` + `error-summary.txt`），逐层修掉的是
+Apple clang 严格性与 iOS SDK 差异，不是设计缺陷：
+
+| 类别 | 处理 |
+| --- | --- |
+| Apple clang 严格性 | 全局寄存器变量 `AREG0` 降级、C99 隐式函数声明降级为 warning 并给 `cpus.c` 补 `tb_flush` 声明、struct 内 VLA（`CMSG_SPACE`）改固定长度 |
+| iOS SDK 缺失 API | `system()` semihosting 返回 `ENOSYS`、关闭 coreaudio 后端、相机后端换 stub、`_DARWIN_C_SOURCE` 让相机头用内置 V4L2 宏 |
+| iOS SDK 缺失类型/头 | slirp 补 `u_int/u_short/u_char/u_long` 无条件 typedef、`qemu-char.c` 补 termios 常量、`block.c` 跳过 `sys/disk.h`、Carbon 分支用 `IOS_CROSS_BUILD` 跳过 |
+| BSD/Linux 专有调用 | `tap_open` 的 `devname` 用固定名、`bufprint_app_dir` 走通用分支 |
+| 宿主 ABI 接线 | `vl-android.c` 的 `main` 在 iOS 下改名 `qemu_ios_main`；新建 `emulator-main-arm.a` 装载可执行目标专属源；bridge 源与 `user-events-qemu.c` 编进静态库；补 `qemu_ios_ui_vm_started/stopped` 别名对齐 Swift |
+
+最后一轮修掉的两个关键问题值得单独记：
+
+1. **同名 `.o` 互相覆盖**。5 个静态库展开到同一目录再重新归档时，
+   `android/utils/debug.c` 与 `slirp-android/debug.c` 都产出 `debug.o`，
+   `android/console.c` 与根目录 `console.c` 都产出 `console.o`，后展开者覆盖前者，
+   导致 `derror`/`path_exists`/`control_console_start` 等 13 个符号凭空消失，
+   Xcode 链接报 undefined symbol。现在每个库展开到独立子目录并给成员加库名前缀
+   （cctools ar 的 `#1/<len>` 长名格式，ld 支持）。
+2. **`___clear_cache`**。Apple clang 把 `__builtin___clear_cache` 降级成外部符号，
+   而 iOS libSystem 不导出它；改用 `<libkern/OSCacheControl.h>` 的
+   `sys_icache_invalidate`。
+
+**验证到什么程度**：`build-info.txt` 记 `engine_linked: true`；链接命令含
+`-Wl,-force_load,.../libqemu-arm.a` 且 `-dead_strip` 后链接成功（Mach-O flag `NOUNDEFS`）；
+最终二进制里可检出只来自 QEMU 的 `emulator: ERROR:` / `emulator: WARNING:` 字符串、
+`goldfish` 51 处、`qemu` 216 处，`__DATA` 有 4.4 MB zerofill（QEMU 全局状态）。
+即**引擎代码确实进了 IPA**，不再是 SHELL_ONLY 外壳。
+但**真机能否启动 guest 仍未验证** —— 受 2.3 的 JIT 权限约束，非越狱/无 entitlement
+的设备上 TCG 无法申请可执行内存，这是运行时的硬限制，不是构建问题。
+
 ---
 
 ## 三、验证状态
@@ -208,8 +254,10 @@ QEMU 侧参数被正确接受（nand 映射、boot properties、kernel cmdline �
 | 宿主 ABI 编 arm64 iphoneos 库 | **已验证（macOS CI）** —— `build-engine.sh --ios` 在 `macos-15` runner 上编出 arm64 静态库，`lipo`/`nm` 核验通过（run `48569554907`） |
 | iOS 依赖库交叉编译 | **已验证（macOS CI）** —— `build-ios-deps.sh` 在 `macos-15` runner 上 7/7 全成功，产出 13 个 `.a` + 15 个 `.pc`；此前从未在真实 macOS 上跑过 |
 | iOS SDK 兼容性 | **已实测（iphoneos 18.5）** —— `MAP_JIT`/`pthread_kill` 可用；`epoll`/`eventfd`/`signalfd`/`prctl`/`O_DIRECT`/`gettid` 缺失，精确清单见 2.4 与 artifact `ios-sdk-probe` |
-| QEMU 链接为 iOS arm64 库 | **未做** —— 依赖层已就绪（上两行），但 QEMU1 里的 epoll/O_DIRECT 等适配尚未落到源码，核心库还没用 iOS 工具链编出；iOS JIT 策略见 2.3 |
-| 真机启动 Android | **未做** |
+| QEMU iOS arm64 核心库 | **已验证（macOS CI）** —— `--cross-ios` 编出 arm64 Mach-O `libqemu-arm.a`（10.7 MB / 250 对象），`qemu_ios_main` 与全部宿主 ABI 符号齐备；SDK 适配清单见 2.8 |
+| 引擎产物包 → IPA 链接 | **已验证** —— run `48757604587` 全绿，`-force_load` 链接通过、`ENGINE_LINKED: true`、Release `build-25` 已发布；二进制内含 QEMU 代码而非外壳 |
+| 真机启动 Android | **未做** —— 构建与链接已通，但 iOS 非 JIT 权限下 TCG 无法获得可执行内存（2.3），且这份源码树没有 TCI 解释器 |
 | 界面视觉 | **未在真机核对**，按设计稿的尺寸与色值实现 |
 
-iOS 工程本体只能靠 macOS 上的 `tuist generate` + `xcodebuild` 确认；CI 每次 push 都会跑一遍编译，那是最早能拿到真实反馈的地方。
+iOS 工程本体已由 macOS CI 的 `tuist generate` + `xcodebuild` 实际编译并归档通过（见 2.8）；
+下一步的真实反馈只能来自真机侧载运行，而那一步卡在 2.3 的 JIT 权限上。
