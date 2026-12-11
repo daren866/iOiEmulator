@@ -347,7 +347,9 @@ patch("cpus.c",
 
 patch("android-configure.sh",
       '    CFLAGS="$CFLAGS -fPIC -fno-stack-protector -fno-pie -Wno-error"',
-      '    CFLAGS="$CFLAGS -fPIC -fno-stack-protector -fno-pie -Wno-error -Wno-error=implicit-function-declaration"')
+      '    CFLAGS="$CFLAGS -fPIC -fno-stack-protector -fno-pie -Wno-error -Wno-error=implicit-function-declaration -D_DARWIN_C_SOURCE=1"\n'
+      '    # _DARWIN_C_SOURCE makes camera-common.h use built-in V4L2 macros\n'
+      '    # (camera-win.h) instead of the unavailable <linux/videodev2.h> on iOS.')
 
 PY
 
