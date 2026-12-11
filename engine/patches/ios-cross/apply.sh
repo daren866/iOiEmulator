@@ -361,6 +361,16 @@ patch("android/utils/bufprint.c",
       '#elif defined(__APPLE__) && !defined(IOS_CROSS_BUILD)\n'
       '/* the following hack is needed in order to build with XCode 3.1')
 
+# --- 12c. iOS 没有 sys/disk.h（macOS 专有），但 block.c 只是 include 没使用 ------
+# 诊断错误：block.c:37: fatal error: 'sys/disk.h' file not found
+# 该 include 在 CONFIG_BSD 下无条件引入，但 block.c 本身没用其中任何符号
+# （DKIOC* 只出现在 block/raw-posix.c 的 CONFIG_COCOA 分支，iOS 不编译）。
+patch("block.c",
+      '#ifndef __DragonFly__\n#include <sys/disk.h>\n#endif',
+      '#if !defined(__DragonFly__) && !defined(IOS_CROSS_BUILD)\n'
+      '#include <sys/disk.h>\n'
+      '#endif')
+
 PY
 
 echo "IOS_CROSS_APPLIED=$QEMU_DIR"
