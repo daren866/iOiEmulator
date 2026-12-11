@@ -213,6 +213,23 @@ patch("android-configure.sh",
       'if [ "$OPTION_CROSS_IOS" = "yes" ] ; then PROBE_COREAUDIO=no ; fi\n'
       'ORG_CFLAGS=$CFLAGS\nORG_LDFLAGS=$LDFLAGS\n')
 
+# --- 10c. iOS SDK 的 sys/types.h 不暴露 classic BSD 类型（u_int/u_short/...）----
+# 诊断错误：slirp-android/ip.h:82: error: unknown type name 'u_int'（另有 u_short/u_char/u_long 共 20 处）
+# slirp-android 是 BSD 网络栈，依赖 u_int/u_short/u_char/u_long；macOS SDK 的
+# sys/types.h 会定义它们，但 iPhoneOS SDK 不暴露。按 __IPHONEOS__ 精确补 typedef
+# （避免与 macOS/Linux 已有的同名 typedef 冲突）。
+patch("slirp-android/slirp.h",
+      '#include <sys/time.h>',
+      '#include <sys/time.h>\n'
+      '\n'
+      '/* iOS SDK does not expose classic BSD integer typedefs used by slirp. */\n'
+      '#if defined(__APPLE__) && defined(__IPHONEOS__)\n'
+      'typedef unsigned int   u_int;\n'
+      'typedef unsigned short u_short;\n'
+      'typedef unsigned char  u_char;\n'
+      'typedef unsigned long  u_long;\n'
+      '#endif')
+
 # --- 11. Apple clang 把 C99 隐式函数声明当 error --------------------------------
 # 诊断错误：cpus.c:585:9: error: call to undeclared function 'tb_flush';
 #   ISO C99 and later do not support implicit function declarations.
