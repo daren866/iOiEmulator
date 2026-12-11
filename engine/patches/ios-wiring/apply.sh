@@ -147,6 +147,93 @@ patch("Makefile.common",
       'LOCAL_SRC_FILES += ios_bridge/qemu_ios_ui.c ios_bridge/qemu_ios_glue.c user-events-qemu.c\n'
       'LOCAL_CFLAGS += -DCONFIG_IOS_BRIDGE=1 -I$(LOCAL_PATH)/ios_bridge\n'
       'endif')
+
+# --- 6. 入口：把 QEMU 的 main() 改名成 qemu_ios_main() ------------------------
+# Swift 侧用 @_silgen_name("qemu_ios_main") 声明，签名只有 (argc, argv)：
+#
+#     @_silgen_name("qemu_ios_main")
+#     private func c_qemu_ios_main(_ argc: Int32, _ argv: ...) -> Int32
+#
+# 而 QEMU 的 main 是 (argc, argv, envp)，且 envp 在 qemu_cache_utils_init()
+# 里被用到，不能靠「多传参数被忽略」蒙过去。所以 iOS 下直接改名并把 envp
+# 绑定到 Darwin 的 environ。
+patch("vl-android.c",
+      'int main(int argc, char **argv, char **envp)\n{\n',
+      '#if defined(CONFIG_IOS_BRIDGE)\n'
+      '/* iOS: App 已有自己的 main（UIKit），QEMU 入口改名供 Swift 调用。 */\n'
+      'extern char **environ;\n'
+      'int qemu_ios_main(int argc, char **argv)\n'
+      '{\n'
+      '    char **envp = environ;\n'
+      '#else\n'
+      'int main(int argc, char **argv, char **envp)\n'
+      '{\n'
+      '#endif\n')
+
+# --- 7. 静态库场景：可执行目标专属源单独打成 emulator-main-<arch>.a -----------
+# QEMU 的 main()、机器初始化、monitor、协议代理等都只在「可执行文件」目标里
+# （Makefile.target 的 qemu-android-<arch> 段），不属于任何静态库。iOS 不能产出
+# 可执行文件，只能出静态库，所以把这段源复制成一个静态库模块，和其余 4 个库
+# 一起合并进 libqemu-arm.a。
+#
+# 注意：
+#   * user-events-qemu.c 已在第 5 步进了 emulator-libqemu，这里不能再编一次；
+#   * ios_bridge/*.c 同理（第 5 步已进库）；
+#   * 模块名带 $(EMULATOR_TARGET_ARCH)，因为 Makefile.target 会被 arm/x86 各包含一次。
+patch("Makefile.target",
+      '$(call start-emulator-program, qemu-android-$(EMULATOR_TARGET_ARCH))\n',
+      '''ifeq ($(CONFIG_IOS_CROSS),true)
+##############################################################################
+###  emulator-main-$(EMULATOR_TARGET_ARCH): iOS 静态库版的可执行目标源
+##############################################################################
+
+$(call start-emulator-library, emulator-main-$(EMULATOR_TARGET_ARCH))
+
+LOCAL_CFLAGS += \\
+    $(EMULATOR_COMMON_CFLAGS) \\
+    $(ELFF_CFLAGS) \\
+    $(EMULATOR_LIBQEMU_CFLAGS) \\
+    $(EMULATOR_TARGET_CFLAGS) \\
+    -DCONFIG_STANDALONE_CORE \\
+    -Wno-missing-field-initializers \\
+    -DCONFIG_IOS_BRIDGE=1 -I$(LOCAL_PATH)/ios_bridge
+
+LOCAL_SRC_FILES := \\
+    audio/audio.c \\
+    disas.c \\
+    dma-helpers.c \\
+    gdbstub.c \\
+    keymaps.c \\
+    loader.c \\
+    monitor.c \\
+    qemu-timer.c \\
+    qemu-timer-common.c \\
+    vl-android.c \\
+    android/console.c \\
+    android/opengles.c \\
+    android/display-core.c \\
+    android/protocol/attach-ui-proxy.c \\
+    android/protocol/fb-updates-proxy.c \\
+    android/protocol/user-events-impl.c \\
+    android/protocol/ui-commands-proxy.c \\
+    android/protocol/core-commands-impl.c \\
+    android/protocol/core-commands-qemu.c
+
+LOCAL_SRC_FILES += $(HW_OBJ_SOURCES)
+LOCAL_CFLAGS    += $(HW_OBJ_CFLAGS)
+
+LOCAL_SRC_FILES += $(BLOCK_SOURCES)
+LOCAL_CFLAGS    += $(BLOCK_CFLAGS)
+
+$(call gen-hx-header,qemu-options.hx,qemu-options.def,vl-android.c qemu-options.h)
+$(call gen-hw-config-defs)
+
+$(call end-emulator-library)
+
+endif
+
+$(call start-emulator-program, qemu-android-$(EMULATOR_TARGET_ARCH))
+''')
 PY
 
 echo "IOS_WIRING_APPLIED=$QEMU_DIR"

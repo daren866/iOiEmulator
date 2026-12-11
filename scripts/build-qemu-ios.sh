@@ -137,7 +137,7 @@ fi
 # ---- ④ make 静态库 --------------------------------------------------------------
 MAKE_LOG="$LOG_DIR/make.log"
 echo "== make 核心静态库（含 IOS_BRIDGE，日志: ${MAKE_LOG}）=="
-MAKE_TARGETS="objs/libs/emulator-target-arm.a objs/libs/emulator-libqemu.a objs/libs/emulator-common.a objs/libs/emulator-libelff.a"
+MAKE_TARGETS="objs/libs/emulator-target-arm.a objs/libs/emulator-libqemu.a objs/libs/emulator-common.a objs/libs/emulator-libelff.a objs/libs/emulator-main-arm.a"
 MAKE_RC=0
 if (cd "$QEMU" && make -j"${JOBS:-3}" IOS_BRIDGE=1 $MAKE_TARGETS) >"$MAKE_LOG" 2>&1; then
   echo "  make OK"
@@ -163,13 +163,15 @@ tail -5 "$LOG_DIR/error-summary.txt" | sed 's/^/  /'
 # ---- ⑤ 合并静态库 ---------------------------------------------------------------
 LIBS="$QEMU/objs/libs"
 TARGET="$OUT/libqemu-arm.a"
-if [ "$MAKE_RC" -eq 0 ] && [ -f "$LIBS/emulator-target-arm.a" ]; then
+if [ "$MAKE_RC" -eq 0 ] && [ -f "$LIBS/emulator-target-arm.a" ] && [ -f "$LIBS/emulator-main-arm.a" ]; then
   echo "== 合并 libqemu-arm.a =="
   rm -f "$TARGET"
   # ar 不能把多个 .a 直接当成员（会嵌套而非展开）。先各自展开到临时目录，
-  # 再重新归档成一个 flat .a；同名 .o 以先展开者为准（这里四库无重名）。
+  # 再重新归档成一个 flat .a；同名 .o 以先展开者为准。
+  # emulator-main-arm 放最前：它等价于原可执行文件自己的 .o，链接时优先级最高
+  # （里面有 QEMU 的入口 qemu_ios_main）。
   MERGE="$(mktemp -d)"
-  for a in emulator-libelff emulator-common emulator-libqemu emulator-target-arm; do
+  for a in emulator-main-arm emulator-libelff emulator-common emulator-libqemu emulator-target-arm; do
     (cd "$MERGE" && xcrun --sdk iphoneos ar x "$LIBS/$a.a")
   done
   OBJS=$(find "$MERGE" -name '*.o' | sort)

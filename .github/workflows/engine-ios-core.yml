@@ -142,9 +142,27 @@ jobs:
           if [ -f "$LIB" ]; then
             lipo -info "$LIB"
             lipo -archs "$LIB" | grep -qw arm64 || { echo "::error::库不含 arm64"; exit 1; }
-            nm -gU "$LIB" | grep -qE 'qemu_main|cpu_exec|tcg_gen_code' \
+            nm -gU "$LIB" | grep -qE 'cpu_exec|tcg_gen_code' \
               || echo "::warning::未找到预期 QEMU 核心符号"
-            echo "result=PRODUCED" >> "$GITHUB_OUTPUT"
+            # App 侧真正需要链上的入口与宿主 ABI 符号。缺任何一个，
+            # IPA 都会在链接阶段报 undefined symbol。
+            nm -gU "$LIB" | awk 'NF>1 {print $NF}' | sort -u > /tmp/syms.txt
+            MISSING=""
+            for s in _qemu_ios_main _qemu_ios_ui_frame _qemu_ios_ui_key \
+                     _qemu_ios_ui_vm_started _qemu_ios_ui_vm_stopped \
+                     _qemu_ios_glue_on_frame _qemu_ios_glue_pump_events; do
+              if grep -qx "$s" /tmp/syms.txt; then
+                echo "  symbol OK: $s"
+              else
+                echo "::error::核心库缺少符号 $s"
+                MISSING="$MISSING $s"
+              fi
+            done
+            if [ -z "$MISSING" ]; then
+              echo "result=PRODUCED" >> "$GITHUB_OUTPUT"
+            else
+              echo "result=INCOMPLETE" >> "$GITHUB_OUTPUT"
+            fi
             bash scripts/build-engine.sh --check || true
           else
             echo "::warning::libqemu-arm.a 未产出（诊断模式预期）"
@@ -152,7 +170,7 @@ jobs:
           fi
 
       - name: 上传核心库
-        if: steps.verify.outputs.result == 'PRODUCED'
+        if: steps.verify.outputs.result != 'MISSING'
         uses: actions/upload-artifact@v4
         with:
           name: libqemu-arm-ios

@@ -149,6 +149,17 @@ void qemu_ios_vm_stopped(void) {
     pthread_mutex_unlock(&g_lock);
 }
 
+/* Swift 侧（EngineLinked/QemuEngineBridge.swift）用的是带 ui_ 前缀的名字：
+ *
+ *     @_silgen_name("qemu_ios_ui_vm_started")
+ *     @_silgen_name("qemu_ios_ui_vm_stopped")
+ *
+ * 而 C 侧历史命名没有 ui_。两边都是「已发布的 ABI」，谁也不该单方面改，
+ * 所以这里补一层别名，让两种写法都能链上。
+ */
+void qemu_ios_ui_vm_started(void) { qemu_ios_vm_started(); }
+void qemu_ios_ui_vm_stopped(void) { qemu_ios_vm_stopped(); }
+
 void qemu_ios_set_foreground(bool foreground) {
     pthread_mutex_lock(&g_lock);
     g_foreground = foreground;
