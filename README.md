@@ -114,10 +114,11 @@ just fetch-image-local ~/Library/Android/sdk/system-images/android-15/default/ar
 Releases 里的 `iOiEmulator_android404_arm64_*.ipa`：
 
 - **TrollStore**：iOS 14.0–16.6.1 / 17.0 可直接导入（`ldid -S` 已伪签名）
-- **AltStore / SideStore / Sideloadly**：用自己的证书重签后安装（免费证书 7 天）
-- **JIT**：不启用则走 TCI 解释器，引擎跑通后预计约 3–5 倍减速
-
-装好后按 Home 键、选「iOi模拟机」即可。
+- **JIT**：IPA 已带 `dynamic-codesigning`；`get-task-allow` 让巨魔显示
+  「Open with JIT」（App 列表中点 App → Open with JIT，会通过 ptrace 追加
+  `CS_DEBUGGED`）。没有 JIT 权限时点「开始」会明确报错，不会闪退
+- **AltStore / SideStore / Sideloadly**：可装界面，但重签会丢掉 JIT entitlement，
+  引擎无法启动；这份源码树没有 TCI 解释器，没有替代路线
 
 ---
 
@@ -142,7 +143,7 @@ just ipa                # Tuist 生成工程 → archive → IPA
 3. **QEMU 核心 Linux aarch64 交叉编译已跑通** —— `bash scripts/build-qemu-aarch64.sh --verify` 从干净状态产出 `emulator-target-arm.a`（8.7 MB / 64 对象）与可运行 `qemu-android-arm`，aarch64 后端符号齐备。`scripts/build-engine.sh --check` 的 `BLOCKERS` 从 2 降到 1
 4. **宿主 ABI 接线已实装** —— `engine/patches/ios-wiring/apply.sh` 把取帧/按键接到 goldfish 设备，`--bridge` 完整链接通过、符号齐备。审计确认原以为要重写的主循环其实不用动（signalfd 无调用者、pthread_kill 仅 KVM 用、主循环是 `select()`）
 5. **已完成：iOS arm64 编译 + 链接 + 打包** —— `libqemu-arm.a`（arm64 Mach-O / 250 对象）已由 macOS CI 编出，`-force_load` 链接进 IPA，`engine-latest` 资产迁移后 push 打包也稳定带引擎（见 [docs/PORTING.md 2.8–2.9](docs/PORTING.md)）
-6. **剩余硬阻塞：运行时 JIT 权限** —— TCG 需要可执行内存。旧 IPA 点击「开始」即闪退，根因是 `code_gen_prologue` 在数据段、`map_exec()` 的 `mprotect(PROT_EXEC)` 被 iOS 拒绝且返回值被忽略。`engine/patches/ios-jit/` 已把它改成 `MAP_JIT` + `pthread_jit_write_protect_np` 线程级 W^X 切换，并加了 `qemu_ios_jit_status()` 预检（无权限时明确报错而非闪退）、`Documents/qemu-runtime.log` 崩溃栈日志。**必须用 TrollStore 安装**让 `com.apple.security.cs.allow-jit` 生效；普通重签会丢掉该 entitlement
+6. **剩余硬阻塞：运行时 JIT 权限** —— TCG 需要可执行内存。旧 IPA 点击「开始」即闪退，根因是 `code_gen_prologue` 在数据段、`map_exec()` 的 `mprotect(PROT_EXEC)` 被 iOS 拒绝且返回值被忽略。`engine/patches/ios-jit/` 已把它改成 `MAP_JIT` + `pthread_jit_write_protect_np` 线程级 W^X 切换，并加了 `qemu_ios_jit_status()` 预检（无权限时明确报错而非闪退）、`Documents/qemu-runtime.log` 崩溃栈日志。**必须用 TrollStore 安装**让 `dynamic-codesigning` 生效；`get-task-allow` 让巨魔显示「Open with JIT」作为第二条 JIT 路径（见 [PORTING.md 2.11](docs/PORTING.md)）。普通重签会丢掉这两个 entitlement
 7. **性能 / 真机验证** —— guest 能否起来、帧率多少，只能在带 JIT 权限的真机上确认；这份源码树没有 TCI 解释器，无 JIT 权限时没有替代路线
 
 细节见 [docs/PORTING.md](docs/PORTING.md) 和 [engine/host/README.md](engine/host/README.md)。

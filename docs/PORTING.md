@@ -288,11 +288,33 @@ Release `build-74` / `iOiEmulator_android404_arm64_850b7a1_b74.ipa`（98.5 MB）
 2. A12+/arm64e 上 `mprotect(...PROT_EXEC)` 对 MAP_JIT 区域**永远失败**，因此用 `dlsym` 动态解析 `pthread_jit_write_protect_np` / `pthread_jit_write_protect_supported_np`，在 prologue 生成、每次 TB 生成前后做线程级 W↔X 切换；`map_exec()` 在 iOS 分支退化为空操作。用 `dlsym` 而非硬引用是为了避免 SDK 可用性标注差异造成 IPA 链接期 undefined symbol；
 3. 能力探测 `ios_jit_probe()` 以「`mmap(MAP_JIT)` 是否成功」作为 entitlement 判据：有硬件 W^X 时**不能**用 `mprotect(PROT_EXEC)` 当判据（那是假阴性），只在 pre-A12 的 RWX 分支用它复核内核没剥掉 `PROT_EXEC`；
 4. 导出 `qemu_ios_jit_status()`（0 无权限 / 1 RWX / 2 W^X 切换）。Swift 在启动前预检，无权限时抛 `EngineError.jitUnavailable`；`qemu_ios_main` 也做一次检查并返回 `rc=77`，**不再让 `exit(1)` 杀掉整个 App**；
-5. `iOiEmulator/iOiEmulator.entitlements` 写入 `com.apple.security.cs.allow-jit`（与 UTM `QEMUHelper-unsigned.entitlements` 一致），`package-ipa.sh` 改用 `ldid -S<entitlements>` 把它写进 ad-hoc 签名；
+5. `iOiEmulator/iOiEmulator.entitlements` 写入 iOS 版 JIT entitlement，`package-ipa.sh` 改用 `ldid -S<entitlements>` 把它写进 ad-hoc 签名；
 6. `IOiEmulatorApp.swift` 把 stderr 重定向到 `Documents/qemu-runtime.log`（Info.plist 已开文件共享），并挂 SIGSEGV/SIGBUS/SIGILL/SIGABRT 处理器写 `backtrace_symbols_fd` 崩溃栈，便于真机取证。
 
-**安装方式变成硬要求**：必须用 TrollStore 安装。AltStore / SideStore / Sideloadly 用自己的证书重签会丢掉 `allow-jit`，此时 App 应明确报「JIT 权限不可用」而不是闪退。
+**安装方式变成硬要求**：必须用 TrollStore 安装。AltStore / SideStore / Sideloadly 用自己的证书重签会丢掉 entitlement，此时 App 应明确报「JIT 权限不可用」而不是闪退。
 核心库校验新增 `_qemu_ios_jit_status`，确保新补丁确实编进了 `libqemu-arm.a`。
+
+### 2.11 巨魔里没有「Open with JIT」：entitlement 键名用错了
+
+`build-27` 用 TrollStore 能装，但巨魔的 App 菜单里**没有「Open with JIT」**。查
+[TrollStore 源码](https://github.com/opa334/TrollStore) 确认了两条硬事实：
+
+- `TSAppTableViewController.m` 只在 `[appInfo isDebuggable]` 为真时添加该菜单项，而
+  `TSAppInfo.isDebuggable` 的唯一判据是 **`get-task-allow`** entitlement；菜单背后的
+  `RootHelper/jit.m` 用 `ptrace(PT_ATTACHEXC)` + `PT_DETACH` 给进程加 `CS_DEBUGGED`。
+- iOS 上真正授权 `MAP_JIT` 的是 **`dynamic-codesigning`**；UTM 的 TrollStore IPA
+  (`scripts/package.sh` 的 `create_fake_ipa`) 和 `jb_has_jit_entitlement()` 检测的都是它。
+
+旧 entitlements 里的 `com.apple.security.cs.allow-jit` 来自 UTM 的
+`QEMUHelper-unsigned.entitlements`，那是 **macOS hardened runtime** 的键，iOS 内核不认；
+它既不能授权 MAP_JIT，也不是 `isDebuggable` 的判据 —— 两个问题同时被它掩盖了。
+
+现在 `iOiEmulator.entitlements` 同时写入 `dynamic-codesigning` 与 `get-task-allow`：
+前者让 `mmap(MAP_JIT)` 直接可用，后者让巨魔显示「Open with JIT」并额外提供
+ptrace 加 `CS_DEBUGGED` 的独立路径。两者只对 CoreTrust 签名（TrollStore）有效；用普通
+开发者证书重签带私有 entitlement 会被 AMFI 拒绝，这正是「必须巨魔」的原因。
+`build-info.txt` 的 `jit_entitlement` 行与 `package-ipa.sh` 的签名前校验同步更新，
+可在出包日志里直接核对。
 
 ---
 
@@ -318,5 +340,6 @@ Release `build-74` / `iOiEmulator_android404_arm64_850b7a1_b74.ipa`（98.5 MB）
 | 界面视觉 | **未在真机核对**，按设计稿的尺寸与色值实现 |
 
 iOS 工程本体已由 macOS CI 的 `tuist generate` + `xcodebuild` 实际编译并归档通过（见 2.8）；
-真机反馈已给出第一手数据（点「开始」闪退），修复见 2.10。下一步是在带 JIT entitlement
-的 TrollStore 安装环境下复测，并用 `Documents/qemu-runtime.log` 定位剩余的运行时问题。
+真机反馈已给出两轮第一手数据（点「开始」闪退 → 巨魔没有「Open with JIT」），修复分别见
+2.10 与 2.11。下一步是在带正确 entitlement 的 TrollStore 安装环境下复测，并用
+`Documents/qemu-runtime.log` 定位剩余的运行时问题。

@@ -122,7 +122,7 @@ enum EngineError: LocalizedError {
         case .invalidFrame:
             return "引擎返回的帧缓冲无效。"
         case .jitUnavailable:
-            return "iOS 未授予 JIT 权限，TCG 无法申请可执行内存。请用 TrollStore 安装本 IPA（IPA 已带 com.apple.security.cs.allow-jit entitlement），或改用带 JIT 权限的签名；普通侧载/AltStore 重签会让该 entitlement 失效。"
+            return "iOS 未授予 JIT 权限，TCG 无法申请可执行内存。请用 TrollStore 安装本 IPA（已带 dynamic-codesigning + get-task-allow），并在巨魔里点 App →「Open with JIT」；AltStore / Sideloadly 重签会让 entitlement 失效。"
         }
     }
 }

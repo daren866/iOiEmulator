@@ -272,9 +272,10 @@ jobs:
             | 内嵌镜像 | `${{ inputs.skip_image && '未内嵌（skip_image）' || 'Android 4.0.4 (API 15) goldfish arm，约 557 MB' }}` |
             | 引擎 | `${{ steps.engine.outputs.engine_linked == 'true' && 'libqemu-arm 已链接（MAP_JIT + W^X 适配，需 TrollStore 授予 JIT 权限）' || '未接入 QEMU（见 docs/PORTING.md）' }}` |
 
-            > 该 IPA 未做 Apple 签名，ad-hoc 伪签名里已写入
-            > `com.apple.security.cs.allow-jit`。**必须用 TrollStore 安装**；
-            > 用 AltStore / SideStore / Sideloadly 用自己的证书重签会丢掉该
+            > 该 IPA 未做 Apple 签名，ad-hoc 伪签名里已写入 iOS 的
+            > `dynamic-codesigning` 与 `get-task-allow`。**必须用 TrollStore 安装**；
+            > 在巨魔的 App 列表点本 App →「Open with JIT」可再经 ptrace 追加
+            > `CS_DEBUGGED`。用 AltStore / SideStore / Sideloadly 重签会丢掉
             > entitlement，TCG 将拿不到可执行内存（App 会明确报「JIT 权限不可用」，
             > 而不是闪退）。校验值见 `SHA256SUMS`。
 

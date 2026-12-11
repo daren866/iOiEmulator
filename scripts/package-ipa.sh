@@ -43,16 +43,20 @@ fi
 echo "== 修复可执行权限 =="
 chmod +x "$BIN"
 
-echo "== ad-hoc 伪签名 + JIT entitlement（TrollStore 需要）=="
+echo "== ad-hoc 伪签名 + iOS JIT entitlements（TrollStore 需要）=="
 ENT="$ROOT/iOiEmulator/iOiEmulator.entitlements"
 if [ -f "$ENT" ]; then
   echo "  entitlements: $(basename "$ENT")"
-  /usr/libexec/PlistBuddy -c "Print :com.apple.security.cs.allow-jit" "$ENT" 2>/dev/null \
-    || echo "WARN: 无法读取 entitlement 内容" >&2
+  # iOS 的 JIT entitlement 是 dynamic-codesigning；get-task-allow 让巨魔
+  # 显示「Open with JIT」（TSAppInfo.isDebuggable 的判据）。两个都要在。
+  /usr/libexec/PlistBuddy -c "Print :dynamic-codesigning" "$ENT" 2>/dev/null \
+    || echo "WARN: 缺少 dynamic-codesigning，iOS 不会授予 MAP_JIT" >&2
+  /usr/libexec/PlistBuddy -c "Print :get-task-allow" "$ENT" 2>/dev/null \
+    || echo "WARN: 缺少 get-task-allow，巨魔不会显示 Open with JIT" >&2
 fi
 if command -v ldid >/dev/null 2>&1; then
   if [ -f "$ENT" ] && ldid -S"$ENT" "$BIN"; then
-    echo "  ldid -S<entitlements> 完成（allow-jit 已写入代码签名）"
+    echo "  ldid -S<entitlements> 完成（dynamic-codesigning / get-task-allow 已写入代码签名）"
   elif ldid -S "$BIN"; then
     echo "WARN: 带 entitlement 签名失败，退化为普通 ad-hoc 签名（JIT 不可用）" >&2
   else
@@ -94,7 +98,7 @@ guest_os       : Android 4.0.4 (API 15, goldfish arm)
 android_image  : ${ANDROID_IMAGE_EMBEDDED:-false} (kernel/ramdisk/system + userdata.gz in bundle)
 android_image_kb: ${ANDROID_IMAGE_SIZE_KB:-0}
 engine_linked  : ${ENGINE_LINKED:-false} (libqemu-arm.a linked when true)
-jit_entitlement: $([ -f "$ENT" ] && echo 'com.apple.security.cs.allow-jit (TrollStore required)' || echo 'none')
+jit_entitlement: $([ -f "$ENT" ] && echo 'dynamic-codesigning + get-task-allow (TrollStore required; Open with JIT available)' || echo 'none')
 built_at       : $(date -u '+%Y-%m-%dT%H:%M:%SZ')
 EOF
 

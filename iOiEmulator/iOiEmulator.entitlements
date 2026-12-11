@@ -2,12 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- TCG 需要可写且可执行的内存。iOS 只有带 allow-jit entitlement 的
-	     侧载（TrollStore / 越狱 / 特殊签名）才会授予 MAP_JIT。
-	     键名与 UTM 的 QEMUHelper-unsigned.entitlements 一致。
-	     注意：不要加 dynamic-codesigning / com.apple.private.cs.debugger，
-	     iOS 15+ 的 A12 及以上机型带这两个 entitlement 会启动即崩溃。 -->
-	<key>com.apple.security.cs.allow-jit</key>
+	<!-- iOS 上授予 MAP_JIT 的 entitlement 是 dynamic-codesigning。
+	     UTM 的 TrollStore IPA 与 jb_has_jit_entitlement() 检测的都是它。
+	     之前用的 com.apple.security.cs.allow-jit 是 macOS hardened runtime
+	     的键，iOS 内核不认，所以那版 IPA 即使装在巨魔上也拿不到 JIT。 -->
+	<key>dynamic-codesigning</key>
+	<true/>
+	<!-- TrollStore 的「Open with JIT」菜单只在 TSAppInfo.isDebuggable 为真时
+	     出现，判据就是这个键。带上它之后巨魔会显示该菜单；其底层
+	     ptrace(PT_ATTACHEXC)/PT_DETACH 让进程获得 CS_DEBUGGED，等于在
+	     dynamic-codesigning 之外再给一条独立的 JIT 启用路径。 -->
+	<key>get-task-allow</key>
 	<true/>
 	<!-- QEMU 模拟 Android 4.0.4 需要较大地址空间与内存上限（UTM iOS 同款）。 -->
 	<key>com.apple.developer.kernel.extended-virtual-addressing</key>

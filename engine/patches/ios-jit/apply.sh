@@ -143,7 +143,8 @@ static int ios_jit_probe(void)
     if (p == MAP_FAILED) {
         fprintf(stderr,
                 "qemu: MAP_JIT mmap failed (errno=%d). JIT entitlement "
-                "(com.apple.security.cs.allow-jit) is required.\\n", errno);
+                "(dynamic-codesigning) is required; install via TrollStore "
+                "and/or use Open with JIT.\\n", errno);
         ios_jit_can_exec = 0;
         return 0;
     }

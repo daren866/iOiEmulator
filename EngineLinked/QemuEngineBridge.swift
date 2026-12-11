@@ -110,9 +110,10 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
         _status = .loading
         lock.unlock()
 
-        // TCG 生成的是宿主机器码，必须写进可执行内存。iOS 上只有带
-        // allow-jit entitlement 的 MAP_JIT 才能做到；没有权限时直接拦住，
-        // 否则 qemu_ios_main 会在第一条 TB 处 EXC_BAD_ACCESS 甚至终止 App。
+        // TCG 生成的是宿主机器码，必须写进可执行内存。iOS 上靠
+        // dynamic-codesigning entitlement 授权 MAP_JIT；get-task-allow 还
+        // 允许巨魔「Open with JIT」用 ptrace 追加 CS_DEBUGGED。没权限时
+        // 直接拦住，否则 qemu_ios_main 会在第一条 TB 处 EXC_BAD_ACCESS。
         let jitStatus = c_qemu_ios_jit_status()
         guard jitStatus != 0 else {
             lock.lock()
@@ -149,7 +150,7 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
                 self._status = rc == 0
                     ? .running(machine: QemuEngineBridge.machineName)
                     : .failed(rc == 77
-                        ? "iOS 未授予 JIT 权限，请用 TrollStore 安装（rc=77）"
+                        ? "iOS 未授予 JIT 权限，请用 TrollStore 安装并点「Open with JIT」（rc=77）"
                         : "qemu_ios_main rc=\(rc)")
                 self.lock.unlock()
             }
