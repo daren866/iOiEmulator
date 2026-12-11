@@ -347,9 +347,19 @@ patch("cpus.c",
 
 patch("android-configure.sh",
       '    CFLAGS="$CFLAGS -fPIC -fno-stack-protector -fno-pie -Wno-error"',
-      '    CFLAGS="$CFLAGS -fPIC -fno-stack-protector -fno-pie -Wno-error -Wno-error=implicit-function-declaration -D_DARWIN_C_SOURCE=1"\n'
+      '    CFLAGS="$CFLAGS -fPIC -fno-stack-protector -fno-pie -Wno-error -Wno-error=implicit-function-declaration -D_DARWIN_C_SOURCE=1 -DIOS_CROSS_BUILD=1"\n'
       '    # _DARWIN_C_SOURCE makes camera-common.h use built-in V4L2 macros\n'
-      '    # (camera-win.h) instead of the unavailable <linux/videodev2.h> on iOS.')
+      '    # (camera-win.h) instead of the unavailable <linux/videodev2.h> on iOS.\n'
+      '    # IOS_CROSS_BUILD lets sources skip macOS-only Carbon/CoreAudio paths.')
+
+# --- 12b. iOS 跳过 bufprint.c 的 Carbon/Carbon.h 分支 --------------------------
+# 诊断错误：android/utils/bufprint.c:106: fatal error: 'Carbon/Carbon.h' file not found
+# __APPLE__ 分支用 Carbon API 取应用目录；iOS 上用最后的 #else 通用实现（返回 "."）。
+patch("android/utils/bufprint.c",
+      '#elif defined(__APPLE__)\n'
+      '/* the following hack is needed in order to build with XCode 3.1',
+      '#elif defined(__APPLE__) && !defined(IOS_CROSS_BUILD)\n'
+      '/* the following hack is needed in order to build with XCode 3.1')
 
 PY
 
