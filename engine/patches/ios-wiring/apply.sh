@@ -225,6 +225,7 @@ LOCAL_CFLAGS    += $(HW_OBJ_CFLAGS)
 LOCAL_SRC_FILES += $(BLOCK_SOURCES)
 LOCAL_CFLAGS    += $(BLOCK_CFLAGS)
 
+$(call gen-hx-header,qemu-monitor.hx,qemu-monitor.h,monitor.c)
 $(call gen-hx-header,qemu-options.hx,qemu-options.def,vl-android.c qemu-options.h)
 $(call gen-hw-config-defs)
 
