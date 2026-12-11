@@ -167,7 +167,12 @@ for a in d.get('assets', []):
     if dl_file "$asize" "$aname" "$aurl"; then got=1; fi
   done < "$manifest"
   rm -f "$manifest"
-  return $got
+  # 约定：返回 0 表示「至少成功下载一个资产」。got 是布尔标志（1=有成功），
+  # 而 shell 的返回码里 0 才是成功，因此必须反转一次。
+  # 此前直接 `return $got` 把成功当成失败，导致 release 分支（②）在
+  # tar 明明已落盘的情况下被 && 整条跳过，push 打包永远退化成 SHELL_ONLY 外壳。
+  [ "$got" -eq 1 ] && return 0
+  return 1
 }
 
 # 生成链接标志文件：force_load 核心库 + 其余 .a 惰性链接。
