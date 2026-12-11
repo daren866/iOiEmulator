@@ -230,6 +230,39 @@ patch("slirp-android/slirp.h",
       'typedef unsigned char  u_char;\n'
       'typedef unsigned long  u_long;')
 
+# --- 10b2. iOS termios.h 缺 B57600/B115200/CRTSCTS，CMSG_SPACE 非常量 ----------
+# 诊断错误：qemu-char.c:1115 use of undeclared identifier 'B57600'（B115200/CRTSCTS 同类）
+#           qemu-char.c:2099: struct 内 VLA: char control[CMSG_SPACE(sizeof(int))]
+# iOS SDK 的 termios.h 不暴露这些非 POSIX 波特率/流控宏；CMSG_SPACE 在 iOS 上
+# 也不是编译期常量。串口初始化在 iOS 用不到（走 slirp），给宏兜底值让它编过；
+# cmsg 缓冲区改用固定大小。
+patch("qemu-char.c",
+      '    struct termios tty;\n'
+      '    speed_t spd;\n',
+      '    struct termios tty;\n'
+      '    speed_t spd;\n'
+      '#if defined(__APPLE__)\n'
+      '/* iOS termios.h omits these non-POSIX constants; serial is unused on iOS. */\n'
+      '# ifndef B57600\n'
+      '#  define B57600 57600\n'
+      '# endif\n'
+      '# ifndef B115200\n'
+      '#  define B115200 115200\n'
+      '# endif\n'
+      '# ifndef CRTSCTS\n'
+      '#  define CRTSCTS 0\n'
+      '# endif\n'
+      '#endif\n')
+
+patch("qemu-char.c",
+      '        char control[CMSG_SPACE(sizeof(int))];',
+      '#ifdef __APPLE__\n'
+      '        /* iOS CMSG_SPACE is not a constant expression; use a fixed buffer. */\n'
+      '        char control[32];\n'
+      '#else\n'
+      '        char control[CMSG_SPACE(sizeof(int))];\n'
+      '#endif')
+
 # --- 10c2. iOS 上 tap_open 里的 devname() 未声明（隐式 int→指针）---------------
 # 诊断错误：net-android.c:1283: error: incompatible integer to pointer conversion
 #   assigning to 'char *' from 'int'
