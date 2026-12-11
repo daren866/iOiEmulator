@@ -49,7 +49,8 @@ enum RuntimeDiagnostics {
 
     /// 写一行带时间戳的日志（stderr 已被重定向到 Documents）。
     static func log(_ message: String) {
-        let line = "[\(Date().ISO8601Format())] \(message)\n"
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let line = "[\(stamp)] \(message)\n"
         line.withCString { p in _ = write(STDERR_FILENO, p, strlen(p)) }
     }
 }
