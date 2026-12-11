@@ -201,6 +201,18 @@ patch("arm-semi.c",
       '            ret = set_swi_errno(ts, system(s));\n'
       '#endif')
 
+# --- 10b. iOS SDK 无 CoreAudio 框架，强制关闭 coreaudio 后端 ---------------------
+# 诊断错误：audio/coreaudio.c:26:10: fatal error: 'CoreAudio/CoreAudio.h' file not found
+# TARGET_OS=darwin-ios 命中 case 的 darwin* → PROBE_COREAUDIO=yes；
+# 而 --ignore-audio 分支只关 ESD/ALSA/PulseAudio，漏了 CoreAudio；
+# 且 CoreAudio 不经 probe_system_library（Makefile.common 里直接 ?= yes），
+# 最终 coreaudio.c 被编入 emulator-libqemu 并找不到 iOS 上的 CoreAudio.h。
+patch("android-configure.sh",
+      'ORG_CFLAGS=$CFLAGS\nORG_LDFLAGS=$LDFLAGS\n',
+      '# iOS SDK has no CoreAudio/CoreAudio.h; disable the coreaudio backend.\n'
+      'if [ "$OPTION_CROSS_IOS" = "yes" ] ; then PROBE_COREAUDIO=no ; fi\n'
+      'ORG_CFLAGS=$CFLAGS\nORG_LDFLAGS=$LDFLAGS\n')
+
 # --- 11. Apple clang 把 C99 隐式函数声明当 error --------------------------------
 # 诊断错误：cpus.c:585:9: error: call to undeclared function 'tb_flush';
 #   ISO C99 and later do not support implicit function declarations.
