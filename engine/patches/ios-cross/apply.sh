@@ -201,6 +201,22 @@ patch("arm-semi.c",
       '            ret = set_swi_errno(ts, system(s));\n'
       '#endif')
 
+# --- 11. Apple clang 把 C99 隐式函数声明当 error --------------------------------
+# 诊断错误：cpus.c:585:9: error: call to undeclared function 'tb_flush';
+#   ISO C99 and later do not support implicit function declarations.
+# tb_flush 声明在 exec-all.h:253，但 cpus.c 没包含它（GCC 只报 warning，clang 报 error）。
+# 两套修复：(a) 给 cpus.c 补前向声明；(b) CFLAGS 兜底降级这类诊断，防止后续同类错误。
+patch("cpus.c",
+      '#include "cpus.h"',
+      '#include "cpus.h"\n'
+      '/* Apple clang treats implicit function declarations as errors in C99+.\n'
+      '   tb_flush() is declared in exec-all.h, which cpus.c does not include. */\n'
+      'void tb_flush(CPUState *env);')
+
+patch("android-configure.sh",
+      '    CFLAGS="$CFLAGS -fPIC -fno-stack-protector -fno-pie -Wno-error"',
+      '    CFLAGS="$CFLAGS -fPIC -fno-stack-protector -fno-pie -Wno-error -Wno-error=implicit-function-declaration"')
+
 PY
 
 echo "IOS_CROSS_APPLIED=$QEMU_DIR"
