@@ -88,7 +88,8 @@ echo "== 应用补丁（幂等）=="
 bash "$ROOT/engine/patches/tcg-aarch64/apply.sh" "$QEMU" >/dev/null
 bash "$ROOT/engine/patches/ios-wiring/apply.sh" "$QEMU" >/dev/null
 bash "$ROOT/engine/patches/ios-cross/apply.sh" "$QEMU" >/dev/null
-echo "  tcg-aarch64 + ios-wiring + ios-cross = OK"
+bash "$ROOT/engine/patches/ios-jit/apply.sh" "$QEMU" >/dev/null
+echo "  tcg-aarch64 + ios-wiring + ios-cross + ios-jit = OK"
 
 # Python2 脚本转 Python3（幂等）
 for py in android/tools/gen-hw-config.py gen-charmap.py gen-skin.py; do

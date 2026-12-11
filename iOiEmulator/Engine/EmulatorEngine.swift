@@ -108,6 +108,8 @@ enum EngineError: LocalizedError {
     case alreadyLaunched
     case imageMissing(String)
     case invalidFrame
+    /// iOS 未授予 JIT 权限：TCG 拿不到可执行内存，启动必然崩溃，必须提前拦住。
+    case jitUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -119,6 +121,8 @@ enum EngineError: LocalizedError {
             return "IPA 内缺少 Android 4.0.4 镜像：\(detail)。请用 scripts/fetch-android-image.sh 重新打包。"
         case .invalidFrame:
             return "引擎返回的帧缓冲无效。"
+        case .jitUnavailable:
+            return "iOS 未授予 JIT 权限，TCG 无法申请可执行内存。请用 TrollStore 安装本 IPA（IPA 已带 com.apple.security.cs.allow-jit entitlement），或改用带 JIT 权限的签名；普通侧载/AltStore 重签会让该 entitlement 失效。"
         }
     }
 }

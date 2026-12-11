@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- TCG 需要可写且可执行的内存。iOS 只有带 allow-jit entitlement 的
+	     侧载（TrollStore / 越狱 / 特殊签名）才会授予 MAP_JIT。
+	     键名与 UTM 的 QEMUHelper-unsigned.entitlements 一致。
+	     注意：不要加 dynamic-codesigning / com.apple.private.cs.debugger，
+	     iOS 15+ 的 A12 及以上机型带这两个 entitlement 会启动即崩溃。 -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<!-- QEMU 模拟 Android 4.0.4 需要较大地址空间与内存上限（UTM iOS 同款）。 -->
+	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
+	<true/>
+	<key>com.apple.developer.kernel.increased-memory-limit</key>
+	<true/>
+</dict>
+</plist>

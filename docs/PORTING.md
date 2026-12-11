@@ -271,6 +271,29 @@ Release `build-74` / `iOiEmulator_android404_arm64_850b7a1_b74.ipa`（98.5 MB）
 
 至此 **dispatch 与 push 两条打包路径都接入了同一套新引擎**，不再需要手动迁移产物。
 
+### 2.10 真机攻坚：从「点开始就闪退」到 MAP_JIT 运行时
+
+`build-75` 在真机上点击「开始」即闪退，这是**构建打通后暴露的第一个运行时缺陷**，
+与 2.3 的权限约束同源，但不是同一件事：
+
+| 问题 | 旧代码行为 | 后果 |
+| --- | --- | --- |
+| `code_gen_prologue` 是 `exec.c` 里的 `static uint8_t[1024]`，位于数据段 | `tcg_qemu_tb_exec()` 直接把它当函数指针调用 | 执行第一条翻译块时 `EXC_BAD_ACCESS` |
+| `map_exec()` 用 `mprotect(PROT_READ\|PROT_WRITE\|PROT_EXEC)` | iOS 一律拒绝，且原代码忽略返回值 | 「分配成功」的假象，崩溃点被推迟到 TB 执行 |
+| 代码生成缓冲区来自 `qemu_malloc()` | 普通堆内存，永远不可执行 | 同上 |
+
+[`engine/patches/ios-jit/`](../engine/patches/ios-jit/) 实现了 iOS 版运行时：
+
+1. `mmap(MAP_JIT)` 分配一块 `PROT_READ|PROT_WRITE|PROT_EXEC` 映射，**prologue 与 TB 缓冲区都放在区内**，`code_gen_prologue` 由数组改成指针（`tcg/tcg.h` 同步改声明），上限收敛到 64 MB 以避开 jetsam；
+2. A12+/arm64e 上 `mprotect(...PROT_EXEC)` 对 MAP_JIT 区域**永远失败**，因此用 `dlsym` 动态解析 `pthread_jit_write_protect_np` / `pthread_jit_write_protect_supported_np`，在 prologue 生成、每次 TB 生成前后做线程级 W↔X 切换；`map_exec()` 在 iOS 分支退化为空操作。用 `dlsym` 而非硬引用是为了避免 SDK 可用性标注差异造成 IPA 链接期 undefined symbol；
+3. 能力探测 `ios_jit_probe()` 以「`mmap(MAP_JIT)` 是否成功」作为 entitlement 判据：有硬件 W^X 时**不能**用 `mprotect(PROT_EXEC)` 当判据（那是假阴性），只在 pre-A12 的 RWX 分支用它复核内核没剥掉 `PROT_EXEC`；
+4. 导出 `qemu_ios_jit_status()`（0 无权限 / 1 RWX / 2 W^X 切换）。Swift 在启动前预检，无权限时抛 `EngineError.jitUnavailable`；`qemu_ios_main` 也做一次检查并返回 `rc=77`，**不再让 `exit(1)` 杀掉整个 App**；
+5. `iOiEmulator/iOiEmulator.entitlements` 写入 `com.apple.security.cs.allow-jit`（与 UTM `QEMUHelper-unsigned.entitlements` 一致），`package-ipa.sh` 改用 `ldid -S<entitlements>` 把它写进 ad-hoc 签名；
+6. `IOiEmulatorApp.swift` 把 stderr 重定向到 `Documents/qemu-runtime.log`（Info.plist 已开文件共享），并挂 SIGSEGV/SIGBUS/SIGILL/SIGABRT 处理器写 `backtrace_symbols_fd` 崩溃栈，便于真机取证。
+
+**安装方式变成硬要求**：必须用 TrollStore 安装。AltStore / SideStore / Sideloadly 用自己的证书重签会丢掉 `allow-jit`，此时 App 应明确报「JIT 权限不可用」而不是闪退。
+核心库校验新增 `_qemu_ios_jit_status`，确保新补丁确实编进了 `libqemu-arm.a`。
+
 ---
 
 ## 三、验证状态
@@ -291,8 +314,9 @@ Release `build-74` / `iOiEmulator_android404_arm64_850b7a1_b74.ipa`（98.5 MB）
 | QEMU iOS arm64 核心库 | **已验证（macOS CI）** —— `--cross-ios` 编出 arm64 Mach-O `libqemu-arm.a`（10.7 MB / 250 对象），`qemu_ios_main` 与全部宿主 ABI 符号齐备；SDK 适配清单见 2.8 |
 | 引擎产物包 → IPA 链接 | **已验证** —— run `48757604587` 全绿，`-force_load` 链接通过、`ENGINE_LINKED: true`、Release `build-25` 已发布；二进制内含 QEMU 代码而非外壳 |
 | `engine-latest` 资产迁移 / push 打包 | **已验证** —— Release 已替换为新引擎 17 个资产；修 `fetch_release_assets` 返回值反转后，push 触发的 run `48763573221` 产出 `build-74`，`engine_linked: true`、二进制含 QEMU 符号（2.9） |
-| 真机启动 Android | **未做** —— 构建与链接已通，但 iOS 非 JIT 权限下 TCG 无法获得可执行内存（2.3），且这份源码树没有 TCI 解释器 |
+| 真机启动 Android | **未验证** —— `build-75` 实测点「开始」闪退（数据段 prologue + `mprotect` 被拒），已按 2.10 改为 MAP_JIT + W^X 切换并加预检/崩溃日志；能否起 guest 取决于安装环境是否授予 JIT entitlement |
 | 界面视觉 | **未在真机核对**，按设计稿的尺寸与色值实现 |
 
 iOS 工程本体已由 macOS CI 的 `tuist generate` + `xcodebuild` 实际编译并归档通过（见 2.8）；
-下一步的真实反馈只能来自真机侧载运行，而那一步卡在 2.3 的 JIT 权限上。
+真机反馈已给出第一手数据（点「开始」闪退），修复见 2.10。下一步是在带 JIT entitlement
+的 TrollStore 安装环境下复测，并用 `Documents/qemu-runtime.log` 定位剩余的运行时问题。

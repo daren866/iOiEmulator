@@ -43,10 +43,18 @@ fi
 echo "== 修复可执行权限 =="
 chmod +x "$BIN"
 
-echo "== ad-hoc 伪签名（TrollStore 需要）=="
+echo "== ad-hoc 伪签名 + JIT entitlement（TrollStore 需要）=="
+ENT="$ROOT/iOiEmulator/iOiEmulator.entitlements"
+if [ -f "$ENT" ]; then
+  echo "  entitlements: $(basename "$ENT")"
+  /usr/libexec/PlistBuddy -c "Print :com.apple.security.cs.allow-jit" "$ENT" 2>/dev/null \
+    || echo "WARN: 无法读取 entitlement 内容" >&2
+fi
 if command -v ldid >/dev/null 2>&1; then
-  if ldid -S "$BIN"; then
-    echo "  ldid -S 完成"
+  if [ -f "$ENT" ] && ldid -S"$ENT" "$BIN"; then
+    echo "  ldid -S<entitlements> 完成（allow-jit 已写入代码签名）"
+  elif ldid -S "$BIN"; then
+    echo "WARN: 带 entitlement 签名失败，退化为普通 ad-hoc 签名（JIT 不可用）" >&2
   else
     echo "WARN: ldid 失败，产出纯未签名 IPA" >&2
   fi
@@ -86,6 +94,7 @@ guest_os       : Android 4.0.4 (API 15, goldfish arm)
 android_image  : ${ANDROID_IMAGE_EMBEDDED:-false} (kernel/ramdisk/system + userdata.gz in bundle)
 android_image_kb: ${ANDROID_IMAGE_SIZE_KB:-0}
 engine_linked  : ${ENGINE_LINKED:-false} (libqemu-arm.a linked when true)
+jit_entitlement: $([ -f "$ENT" ] && echo 'com.apple.security.cs.allow-jit (TrollStore required)' || echo 'none')
 built_at       : $(date -u '+%Y-%m-%dT%H:%M:%SZ')
 EOF
 

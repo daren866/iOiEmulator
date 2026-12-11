@@ -270,14 +270,16 @@ jobs:
             | Runner | `macos-15`（Apple Silicon） |
             | 目标系统 | iOS 15.0+ / arm64 |
             | 内嵌镜像 | `${{ inputs.skip_image && '未内嵌（skip_image）' || 'Android 4.0.4 (API 15) goldfish arm，约 557 MB' }}` |
-            | 引擎 | `${{ steps.engine.outputs.engine_linked == 'true' && 'libqemu-arm 已链接（未经真机验证）' || '未接入 QEMU（见 docs/PORTING.md）' }}` |
+            | 引擎 | `${{ steps.engine.outputs.engine_linked == 'true' && 'libqemu-arm 已链接（MAP_JIT + W^X 适配，需 TrollStore 授予 JIT 权限）' || '未接入 QEMU（见 docs/PORTING.md）' }}` |
 
-            > 该 IPA 未做 Apple 签名。可用 TrollStore 直接安装，或用
-            > AltStore / SideStore / Sideloadly 用自己的证书重签后安装。
-            > 校验值见 `SHA256SUMS`。
+            > 该 IPA 未做 Apple 签名，ad-hoc 伪签名里已写入
+            > `com.apple.security.cs.allow-jit`。**必须用 TrollStore 安装**；
+            > 用 AltStore / SideStore / Sideloadly 用自己的证书重签会丢掉该
+            > entitlement，TCG 将拿不到可执行内存（App 会明确报「JIT 权限不可用」，
+            > 而不是闪退）。校验值见 `SHA256SUMS`。
 
-            **界面已完成**（设置页 / 启动页 / 悬浮控制窗）；**引擎尚未跑通** ——
-            详见 `docs/PORTING.md` 里「还剩什么」一节。
+            **真机诊断**：崩溃或启动失败时，`Documents/qemu-runtime.log`
+            可在「文件」App 中取出，内含 QEMU stderr 与崩溃栈。
           files: |
             ${{ env.IPA_DIR }}/*.ipa
             ${{ env.IPA_DIR }}/SHA256SUMS

@@ -66,6 +66,11 @@ private func c_qemu_ios_set_foreground(_ foreground: Bool)
 @_silgen_name("qemu_ios_ui_cancel_input")
 private func c_qemu_ios_ui_cancel_input()
 
+/// 由 exec.c 的 ios-jit 补丁导出：0 = 无 JIT 权限，1 = RWX MAP_JIT，
+/// 2 = MAP_JIT + pthread_jit_write_protect_np 线程级 W^X 切换（A12+）。
+@_silgen_name("qemu_ios_jit_status")
+private func c_qemu_ios_jit_status() -> Int32
+
 /// 把 libqemu-arm 的 C ABI 包装成 Swift 侧的 EmulatorEngine。
 /// 注意：QEMU 一个进程只能启动一次（qemu-ios-ui.h 明确说明），因此用单例。
 final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
@@ -105,6 +110,19 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
         _status = .loading
         lock.unlock()
 
+        // TCG 生成的是宿主机器码，必须写进可执行内存。iOS 上只有带
+        // allow-jit entitlement 的 MAP_JIT 才能做到；没有权限时直接拦住，
+        // 否则 qemu_ios_main 会在第一条 TB 处 EXC_BAD_ACCESS 甚至终止 App。
+        let jitStatus = c_qemu_ios_jit_status()
+        guard jitStatus != 0 else {
+            lock.lock()
+            _status = .failed("JIT 权限不可用")
+            launched = false
+            lock.unlock()
+            throw EngineError.jitUnavailable
+        }
+        RuntimeDiagnostics.log("iOS JIT status = \(jitStatus)，准备启动 qemu_ios_main")
+
         // 镜像必须先就位，缺任何一个都不该把 QEMU 拉起来。
         let kernel = try ImageStaging.kernelURL()
         let ramdisk = try ImageStaging.ramdiskURL()
@@ -123,12 +141,16 @@ final class QemuEngineBridge: EmulatorEngine, @unchecked Sendable {
         // qemu_ios_main 会占用调用线程直到 VM 停止，必须放在后台线程。
         // App 主线程留给 UIKit / SwiftUI。
         DispatchQueue.global(qos: .userInitiated).async {
+            RuntimeDiagnostics.log("qemu_ios_main 进入，argc=\(args.count)")
             let rc = c_qemu_ios_main(Int32(args.count), QemuEngineBridge.cArgv(args))
+            RuntimeDiagnostics.log("qemu_ios_main 退出，rc=\(rc)")
             DispatchQueue.main.async {
                 self.lock.lock()
                 self._status = rc == 0
                     ? .running(machine: QemuEngineBridge.machineName)
-                    : .failed("qemu_ios_main rc=\(rc)")
+                    : .failed(rc == 77
+                        ? "iOS 未授予 JIT 权限，请用 TrollStore 安装（rc=77）"
+                        : "qemu_ios_main rc=\(rc)")
                 self.lock.unlock()
             }
         }

@@ -152,7 +152,8 @@ jobs:
             MISSING=""
             for s in _qemu_ios_main _qemu_ios_ui_frame _qemu_ios_ui_key \
                      _qemu_ios_ui_vm_started _qemu_ios_ui_vm_stopped \
-                     _qemu_ios_glue_on_frame _qemu_ios_glue_pump_events; do
+                     _qemu_ios_glue_on_frame _qemu_ios_glue_pump_events \
+                     _qemu_ios_jit_status; do
               if grep -qx "$s" /tmp/syms.txt; then
                 echo "  symbol OK: $s"
               else

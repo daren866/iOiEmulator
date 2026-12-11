@@ -4,11 +4,12 @@
 
 - **界面已完成**：设置页 → 启动页 → 安卓画面 + 悬浮控制窗，按设计稿实现
 - **镜像已内嵌**：Android 4.0.4 的 kernel / ramdisk / system / userdata 打进 IPA（约 557 MB）
-- **引擎未跑通**：QEMU 交叉编译到 iOS 这一步还没做完，见 [「还剩什么」](#还剩什么)
+- **引擎已链接进 IPA**：QEMU1 已交叉编译成 iOS arm64 静态库并 `-force_load` 链入（10.7 MB / 250 对象），二进制内含 QEMU 代码而非外壳
+- **运行时尚未验证完成**：TCG 需要 JIT entitlement，必须有 TrollStore 之类的侧载环境；见 [「还剩什么」](#还剩什么)
 - **自动打包**：任意分支有新提交 → GitHub Actions 在 `macos-15` 产出未签名 arm64 IPA → 发布到 Releases
 
-> ⚠️ 现状要说清楚：**这个 IPA 能装、能看完整界面，但点「开始」进不了安卓系统。**
-> 界面、镜像内嵌、打包流水线都是真的且可复现；模拟引擎是假的（未编入）。
+> ⚠️ 现状要说清楚：**编译、链接、打包三步都真实可复现；真机启动 Android guest 仍未验证。**
+> 旧构建点「开始」会闪退（prologue 在数据段 + `mprotect(PROT_EXEC)` 被拒），当前版本已改为 `MAP_JIT` 并在无权限时明确报错。
 > 我没有拿一个黑屏 App 冒充能跑的模拟器。
 
 ---
@@ -140,8 +141,9 @@ just ipa                # Tuist 生成工程 → archive → IPA
 2. **TCG 后端已实装（路线 A）** —— `engine/patches/tcg-aarch64/` 把 QEMU 2.x 的 AArch64 指令编码移植成 0.13 API 的后端；交叉编译 + 在 `qemu-aarch64-static` 下实际执行 6 组生成代码全部通过。它是最小化可用版本：softmmu 走 helper、可选 opcode 未启用
 3. **QEMU 核心 Linux aarch64 交叉编译已跑通** —— `bash scripts/build-qemu-aarch64.sh --verify` 从干净状态产出 `emulator-target-arm.a`（8.7 MB / 64 对象）与可运行 `qemu-android-arm`，aarch64 后端符号齐备。`scripts/build-engine.sh --check` 的 `BLOCKERS` 从 2 降到 1
 4. **宿主 ABI 接线已实装** —— `engine/patches/ios-wiring/apply.sh` 把取帧/按键接到 goldfish 设备，`--bridge` 完整链接通过、符号齐备。审计确认原以为要重写的主循环其实不用动（signalfd 无调用者、pthread_kill 仅 KVM 用、主循环是 `select()`）
-5. **硬阻塞：iOS arm64 链接 + JIT** —— 上面产出的是 Linux aarch64 ELF，进不了 App。要得到 `engine/prebuilt/libqemu-arm.a` 还需 Xcode 工具链 + iOS 静态库依赖 + `O_DIRECT` 等 POSIX 适配；且 TCG 需要 `PROT_EXEC`，普通侧载拿不到，只能走 TCG interpreter（慢到不可用）或带 JIT entitlement 的侧载
-6. **性能验证** —— 即使上面都解决，TCG 软件模拟 ICS 也只是个位数帧率
+5. **已完成：iOS arm64 编译 + 链接 + 打包** —— `libqemu-arm.a`（arm64 Mach-O / 250 对象）已由 macOS CI 编出，`-force_load` 链接进 IPA，`engine-latest` 资产迁移后 push 打包也稳定带引擎（见 [docs/PORTING.md 2.8–2.9](docs/PORTING.md)）
+6. **剩余硬阻塞：运行时 JIT 权限** —— TCG 需要可执行内存。旧 IPA 点击「开始」即闪退，根因是 `code_gen_prologue` 在数据段、`map_exec()` 的 `mprotect(PROT_EXEC)` 被 iOS 拒绝且返回值被忽略。`engine/patches/ios-jit/` 已把它改成 `MAP_JIT` + `pthread_jit_write_protect_np` 线程级 W^X 切换，并加了 `qemu_ios_jit_status()` 预检（无权限时明确报错而非闪退）、`Documents/qemu-runtime.log` 崩溃栈日志。**必须用 TrollStore 安装**让 `com.apple.security.cs.allow-jit` 生效；普通重签会丢掉该 entitlement
+7. **性能 / 真机验证** —— guest 能否起来、帧率多少，只能在带 JIT 权限的真机上确认；这份源码树没有 TCI 解释器，无 JIT 权限时没有替代路线
 
 细节见 [docs/PORTING.md](docs/PORTING.md) 和 [engine/host/README.md](engine/host/README.md)。
 
