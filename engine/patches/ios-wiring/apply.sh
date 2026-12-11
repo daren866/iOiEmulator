@@ -131,6 +131,22 @@ endif
 
 $(call gen-hx-header,qemu-monitor.hx,qemu-monitor.h,monitor.c)
 ''')
+
+# --- 5. 静态库场景：把 bridge 源 + user_event 实现编进 emulator-libqemu.a -----
+# 上面第 4 步只把这些源加进「可执行文件」目标（Makefile.target）；
+# iOS 只 make 4 个静态库再合并，可执行文件段不会编。因此 bridge 的 .c
+# 必须进入 emulator-libqemu.a（合并进 libqemu-arm.a 后才有 qemu_ios_* 符号）。
+# qemu_ios_glue.c 引用 user_event_key/mouse/generic，实现在 user-events-qemu.c
+# （原本只在可执行文件段），这里一并编进库；它依赖的 kbd_put_keycode/
+# kbd_mouse_event 在 console.c/input.c（同库），VERBOSE_CHECK 在 debug.c（common 库）。
+patch("Makefile.common",
+      'LOCAL_SRC_FILES += $(CORE_MISC_SOURCES)',
+      'LOCAL_SRC_FILES += $(CORE_MISC_SOURCES)\n'
+      '\n'
+      'ifdef IOS_BRIDGE\n'
+      'LOCAL_SRC_FILES += ios_bridge/qemu_ios_ui.c ios_bridge/qemu_ios_glue.c user-events-qemu.c\n'
+      'LOCAL_CFLAGS += -DCONFIG_IOS_BRIDGE=1 -I$(LOCAL_PATH)/ios_bridge\n'
+      'endif')
 PY
 
 echo "IOS_WIRING_APPLIED=$QEMU_DIR"
