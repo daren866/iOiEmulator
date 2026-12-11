@@ -96,6 +96,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 120
     needs: deps
+    outputs:
+      result: ${{ steps.verify.outputs.result }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -177,6 +179,28 @@ jobs:
           path: engine/prebuilt/libqemu-arm.a
           retention-days: 30
 
+      - name: 组装完整引擎产物包（核心库 + iOS 依赖库 + 头文件）
+        if: steps.verify.outputs.result != 'MISSING'
+        run: |
+          OUT="$RUNNER_TEMP/ios-engine-bundle"
+          rm -rf "$OUT"; mkdir -p "$OUT/include"
+          cp engine/prebuilt/libqemu-arm.a "$OUT/"
+          P="${{ env.WORK }}/sysroot/prefix"
+          if [ -d "$P/lib" ]; then cp "$P"/lib/*.a "$OUT/" 2>/dev/null || true; fi
+          if [ -d "$P/include" ]; then cp -R "$P"/include/. "$OUT/include/" 2>/dev/null || true; fi
+          echo "== 产物包内容 =="
+          ls -lh "$OUT" | head -40
+          echo "静态库数量: $(find "$OUT" -name '*.a' | wc -l | tr -d ' ')"
+          echo "头文件数量: $(find "$OUT/include" -type f 2>/dev/null | wc -l | tr -d ' ')"
+
+      - name: 上传引擎产物包
+        if: steps.verify.outputs.result != 'MISSING'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-engine-bundle
+          path: ${{ runner.temp }}/ios-engine-bundle
+          retention-days: 30
+
       - name: 上传诊断日志
         if: always()
         uses: actions/upload-artifact@v4
@@ -187,6 +211,18 @@ jobs:
             ${{ env.WORK }}/ios-core-logs/error-summary.txt
           retention-days: 14
           if-no-files-found: warn
+
+  package:
+    name: ③ 链接引擎并打包 IPA
+    needs: [deps, core]
+    # 只有符号齐备（PRODUCED）才真的去链 App：缺 qemu_ios_* 时打出来的
+    # IPA 会在链接阶段失败，不如老实停在 SHELL_ONLY。
+    if: needs.core.outputs.result == 'PRODUCED'
+    uses: ./.github/workflows/build-unsigned-ipa.yml
+    with:
+      engine_artifact: ios-engine-bundle
+    permissions:
+      contents: write
 
   summary:
     name: 汇总
