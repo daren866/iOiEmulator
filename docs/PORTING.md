@@ -237,6 +237,40 @@ Apple clang 严格性与 iOS SDK 差异，不是设计缺陷：
 但**真机能否启动 guest 仍未验证** —— 受 2.3 的 JIT 权限约束，非越狱/无 entitlement
 的设备上 TCG 无法申请可执行内存，这是运行时的硬限制，不是构建问题。
 
+### 2.9 engine-latest 资产迁移：push 打包也走新引擎
+
+`build-unsigned-ipa.yml` 有两条取引擎的路径：手动 dispatch 的完整流水线用同 run 的
+`ios-engine-bundle` artifact；**push 自动打包**则由 `prepare-engine-link.sh` 回退到
+`engine-latest` Release 的 `qemu-engine.tar.gz`。此前该 Release 仍是另一套
+qemu-ios / TCI 解释器的旧产物（54 MB `libqemu-arm.a` + `libqemuutil.a` + `libfdt.a`），
+所以只有手动 dispatch 能产出 `ENGINE_LINKED` 的 IPA。
+
+本次把 `engine-latest` 整体迁移到 2.8 的新引擎（commit `f0de57c`）：删除旧 12 个资产，
+上传 17 个新资产 —— `qemu-engine.tar.gz`（12.3 MB，平铺 14 个 `.a` + `include/` 下
+315 个头 + `ENGINE_MANIFEST.json`）、`SHA256SUMS`、`ENGINE_MANIFEST.json`，以及 14 个
+散装 `.a` 便于单独核对。Release 标题、`target_commitish` 与说明同步更新，并如实标注
+TCG 后端为 aarch64 JIT、真机运行仍需 entitlement。
+
+迁移过程中修掉两个让 push 路径失效的问题：
+
+1. **`fetch_release_assets` 返回值反转**。`got` 是「至少下载成功一个」的布尔标志，
+   却被直接 `return $got`，shell 里 `1` 表示失败，导致 tar 明明已落盘、release 分支
+   仍被 `&&` 整条跳过，push 打包永远退化成 SHELL_ONLY 外壳。现改为显式反转。
+   `link_firmware_kit` 的固件制备库回退也同时恢复正常。
+2. **tar 打包漏掉头文件**。首次组装用了 `--no-recursion`，`include/` 只留下空目录条目；
+   改为递归打包，与 `ios-engine-bundle` artifact 的结构一致。
+
+验证：push 触发的 run `48763573221`（commit `850b7a1`）全绿，日志显示
+`来源：release → .../extracted/libqemu-arm.a`、`tar 校验和通过`、`ENGINE_LINKED: true`、
+Swift 编译带 `-DENGINE_LINKED`、ld64 链接命令带
+`-Wl,-force_load,.../libqemu-arm.a` 且 `-dead_strip` 后成功。产出
+Release `build-74` / `iOiEmulator_android404_arm64_850b7a1_b74.ipa`（98.5 MB），
+`build-info.txt` 记 `engine_linked: true`；从 IPA 中精确抽取的 App 二进制
+（2.0 MB）可检出 `emulator: ERROR:` / `emulator: WARNING:`、`goldfish` 50 处、
+`qemu` 175 处、`qemu_ios_main` 与 `sys_icache_invalidate`。
+
+至此 **dispatch 与 push 两条打包路径都接入了同一套新引擎**，不再需要手动迁移产物。
+
 ---
 
 ## 三、验证状态
@@ -256,6 +290,7 @@ Apple clang 严格性与 iOS SDK 差异，不是设计缺陷：
 | iOS SDK 兼容性 | **已实测（iphoneos 18.5）** —— `MAP_JIT`/`pthread_kill` 可用；`epoll`/`eventfd`/`signalfd`/`prctl`/`O_DIRECT`/`gettid` 缺失，精确清单见 2.4 与 artifact `ios-sdk-probe` |
 | QEMU iOS arm64 核心库 | **已验证（macOS CI）** —— `--cross-ios` 编出 arm64 Mach-O `libqemu-arm.a`（10.7 MB / 250 对象），`qemu_ios_main` 与全部宿主 ABI 符号齐备；SDK 适配清单见 2.8 |
 | 引擎产物包 → IPA 链接 | **已验证** —— run `48757604587` 全绿，`-force_load` 链接通过、`ENGINE_LINKED: true`、Release `build-25` 已发布；二进制内含 QEMU 代码而非外壳 |
+| `engine-latest` 资产迁移 / push 打包 | **已验证** —— Release 已替换为新引擎 17 个资产；修 `fetch_release_assets` 返回值反转后，push 触发的 run `48763573221` 产出 `build-74`，`engine_linked: true`、二进制含 QEMU 符号（2.9） |
 | 真机启动 Android | **未做** —— 构建与链接已通，但 iOS 非 JIT 权限下 TCG 无法获得可执行内存（2.3），且这份源码树没有 TCI 解释器 |
 | 界面视觉 | **未在真机核对**，按设计稿的尺寸与色值实现 |
 
