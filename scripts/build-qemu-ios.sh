@@ -114,12 +114,32 @@ else
   [ "$MODE" = "--diagnose" ] || exit 1
 fi
 
+# ---- ③b 打开宿主 ABI 桥接（CONFIG_IOS_BRIDGE）---------------------------------
+# ios-wiring 补丁把显示取帧/输入注入/运行态的 hook 都用 #ifdef CONFIG_IOS_BRIDGE
+# 包住，并把 engine/host/qemu_ios_{ui,glue}.c 拷进 ios_bridge/。默认不打开，
+# 所以要把宏注入 config.make 的 CFLAGS（覆盖所有编译单元），并在 make 时传
+# IOS_BRIDGE=1 让 emulator-libqemu 目标把 bridge 源编进去。这样才能产出
+# Swift 桥接（EngineLinked/QemuEngineBridge.swift）所需的 qemu_ios_* 符号。
+if [ -f "$QEMU/objs/config.make" ]; then
+  if ! grep -q 'CONFIG_IOS_BRIDGE' "$QEMU/objs/config.make"; then
+    CFL=$(grep '^CFLAGS' "$QEMU/objs/config.make" | sed 's/^CFLAGS *:= *//')
+    BRIDGE_FLAG="-DCONFIG_IOS_BRIDGE=1 -I$QEMU/ios_bridge"
+    sed -i.bak "s|^CFLAGS.*|CFLAGS      := $CFL $BRIDGE_FLAG|" "$QEMU/objs/config.make"
+    rm -f "$QEMU/objs/config.make.bak"
+    echo "  已注入 CONFIG_IOS_BRIDGE 到 config.make"
+  else
+    echo "  CONFIG_IOS_BRIDGE 已在 config.make"
+  fi
+else
+  echo "::warning::config.make 不存在，无法注入 CONFIG_IOS_BRIDGE"
+fi
+
 # ---- ④ make 静态库 --------------------------------------------------------------
 MAKE_LOG="$LOG_DIR/make.log"
-echo "== make 核心静态库（日志: ${MAKE_LOG}）=="
+echo "== make 核心静态库（含 IOS_BRIDGE，日志: ${MAKE_LOG}）=="
 MAKE_TARGETS="objs/libs/emulator-target-arm.a objs/libs/emulator-libqemu.a objs/libs/emulator-common.a objs/libs/emulator-libelff.a"
 MAKE_RC=0
-if (cd "$QEMU" && make -j"${JOBS:-3}" $MAKE_TARGETS) >"$MAKE_LOG" 2>&1; then
+if (cd "$QEMU" && make -j"${JOBS:-3}" IOS_BRIDGE=1 $MAKE_TARGETS) >"$MAKE_LOG" 2>&1; then
   echo "  make OK"
 else
   MAKE_RC=1
