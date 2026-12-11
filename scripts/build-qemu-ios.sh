@@ -166,13 +166,22 @@ TARGET="$OUT/libqemu-arm.a"
 if [ "$MAKE_RC" -eq 0 ] && [ -f "$LIBS/emulator-target-arm.a" ] && [ -f "$LIBS/emulator-main-arm.a" ]; then
   echo "== 合并 libqemu-arm.a =="
   rm -f "$TARGET"
-  # ar 不能把多个 .a 直接当成员（会嵌套而非展开）。先各自展开到临时目录，
-  # 再重新归档成一个 flat .a；同名 .o 以先展开者为准。
-  # emulator-main-arm 放最前：它等价于原可执行文件自己的 .o，链接时优先级最高
-  # （里面有 QEMU 的入口 qemu_ios_main）。
+  # ar 不能把多个 .a 直接当成员（会嵌套而非展开），需各自展开再重新归档。
+  # 重要：不同库存在同名 .o（例如 android/utils/debug.c 与 slirp-android/debug.c
+  # 都产出 debug.o，android/console.c 与根目录 console.c 都产出 console.o）。
+  # 若展开到同一目录，后展开者会覆盖前者，导致 derror / path_exists /
+  # control_console_start 等符号凭空消失（IPA 链接报 undefined symbol）。
+  # 因此每个库展开到独立子目录，并给成员加库名前缀保证全局唯一。
+  # cctools ar 对长成员名使用 #1/<len> 扩展格式，Xcode ld 完全支持。
   MERGE="$(mktemp -d)"
   for a in emulator-main-arm emulator-libelff emulator-common emulator-libqemu emulator-target-arm; do
-    (cd "$MERGE" && xcrun --sdk iphoneos ar x "$LIBS/$a.a")
+    SUB="$MERGE/$a"
+    mkdir -p "$SUB"
+    (cd "$SUB" && xcrun --sdk iphoneos ar x "$LIBS/$a.a")
+    for o in "$SUB"/*.o; do
+      [ -e "$o" ] || continue
+      mv "$o" "$SUB/${a}_$(basename "$o")"
+    done
   done
   OBJS=$(find "$MERGE" -name '*.o' | sort)
   xcrun --sdk iphoneos ar rcs "$TARGET" $OBJS

@@ -55,9 +55,20 @@ enum {
 /* env lives in x19; must match AREG0 in dyngen-exec.h. */
 #define TCG_AREG0 TCG_REG_X19
 
+#ifdef IOS_CROSS_BUILD
+/* Apple clang lowers __builtin___clear_cache to the external symbol
+   ___clear_cache, which iOS libSystem does not export. Use the OS
+   cache-control API instead (declared in <libkern/OSCacheControl.h>). */
+#include <libkern/OSCacheControl.h>
+static inline void flush_icache_range(unsigned long start, unsigned long stop)
+{
+    sys_icache_invalidate((void *)start, (size_t)(stop - start));
+}
+#else
 static inline void flush_icache_range(unsigned long start, unsigned long stop)
 {
     __builtin___clear_cache((char *)start, (char *)stop);
 }
+#endif
 
 #endif /* TCG_TARGET_AARCH64_H */
